@@ -117,7 +117,7 @@ def test_page_and_effect_table_match_firmware(lamp):
     req = urllib.request.Request(BOARD + "/")
     with urllib.request.urlopen(req, timeout=20) as r:
         html = r.read().decode("utf-8")
-    assert "<title>Lamp</title>" in html
+    assert "<title>Yeelight Screen Light Bar Pro (YLTD003)</title>" in html
     page_effects = set(re.findall(r"board:\s*'(\w+)'", html))
     assert page_effects == set(EFFECTS)
     assert lamp.methods() == []  # the page does not touch the lamp
@@ -369,5 +369,23 @@ def test_one_request_with_several_commands_is_fast(lamp):
 def test_silent_lamp_stops_the_chain(lamp):
     lamp.silent = True
     j = set_ok({"power": "on", "bright": 50, "ct": 4000})
-    assert j["ok"] is False
+    assert j["ok"] is False and j["error"] == "no reply"
     assert lamp.methods() == ["set_power"]  # the remaining commands are not tried
+
+
+def test_silent_connection_does_not_block_the_board(lamp):
+    """Browsers open spare connections and send nothing on them; the board must not wait 5 s for each."""
+    import socket
+    import time
+    host = urllib.parse.urlparse(BOARD).hostname
+    port = urllib.parse.urlparse(BOARD).port or 80
+    silent = [socket.create_connection((host, port), timeout=3) for _ in range(3)]
+    try:
+        time.sleep(0.2)
+        t0 = time.time()
+        status, j = api("/api/system")
+        assert status == 200 and j["version"]
+        assert time.time() - t0 < 3, "the board waited for the silent connections"
+    finally:
+        for s in silent:
+            s.close()

@@ -13,7 +13,7 @@
 // Firmware version, shown on the page next to the title. Change it with every release
 // (or pass -DFW_VERSION=\"x.y.z\" in build_flags).
 #ifndef FW_VERSION
-#define FW_VERSION "1.3.0"
+#define FW_VERSION "1.3.2"
 #endif
 
 // The password for /api/*: set it in config.h or build_flags; empty - no password
@@ -21,7 +21,28 @@
 #define API_TOKEN ""
 #endif
 
-WebServer server(80);
+// WebServer serves one connection at a time, and for a connection that has sent nothing yet it waits up to 5 s.
+// Browsers open spare connections in advance (Chrome does it all the time) and often send nothing on them; while
+// the server waits on such a connection every other request stands in line, the page hits its time limit and shows
+// "lamp not responding" although the lamp is fine. So a connection that has been silent for SILENT_DROP_MS is
+// dropped as soon as another one is waiting. A browser repeats a request that was cut on such a spare connection.
+const uint32_t SILENT_DROP_MS = 500;
+
+class LampServer : public WebServer {
+public:
+  using WebServer::WebServer;
+  void handleClient() {
+    if (_currentStatus == HC_WAIT_READ && !_currentClient.available() &&
+        millis() - _statusChange > SILENT_DROP_MS && _server.hasClient()) {
+      _currentClient.stop();
+      _currentClient = NetworkClient();
+      _currentStatus = HC_NONE;
+    }
+    WebServer::handleClient();
+  }
+};
+
+LampServer server(80);
 Preferences prefs;  // board memory that survives reboots: scenes are stored here
 uint32_t cmdId = 1;
 uint32_t lastWifiTry = 0;
@@ -147,7 +168,7 @@ void handleRoot() {
 // ---------- Home-screen app (PWA) ----------
 // "Add to Home Screen" on a phone takes the name, colors and icon from here; the app opens without the browser bar
 const char MANIFEST[] PROGMEM = R"JSON({
-  "name": "Lamp remote",
+  "name": "Yeelight Screen Light Bar Pro (YLTD003)",
   "short_name": "Lamp",
   "start_url": "/",
   "scope": "/",
@@ -503,6 +524,8 @@ String getA(const char *key) {
 
 // Applies the parameters to the lamp and returns true if all commands succeeded. The parameters come from
 // the request (/api/set?...) or, for a scene by name, from argOverlay
+bool lastSetSilent = false;  // the last applySet failed because the lamp did not reply (not because it refused a command)
+
 bool applySet() {
   bool allOk = true;
   bool lampSilent = false;  // the lamp did not reply at all: no point trying the remaining commands
@@ -664,12 +687,16 @@ bool applySet() {
     run("bg_set_hsv", "[" + String(hue) + "," + String(sat) + ",\"smooth\",150]");
   }
 
+  lastSetSilent = lampSilent;
   return allOk;
 }
 
 void handleSet() {
   bool ok = applySet();
-  server.send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
+  // "no reply" - the lamp is silent (no connection, or its command limit); "refused" - it answered with an error,
+  // for example a brightness command while that light is off
+  server.send(200, "application/json", ok ? "{\"ok\":true}"
+              : lastSetSilent ? "{\"ok\":false,\"error\":\"no reply\"}" : "{\"ok\":false,\"error\":\"refused\"}");
 }
 
 // Extracts a number and a string from a scene record by field name
@@ -797,6 +824,7 @@ void setup() {
   }
 
   server.collectHeaders(COLLECT_HEADERS, 3);
+  server.enableDelay(false);  // the pause is in loop(), outside the load measurement
   server.on("/", HTTP_GET, handleRoot);
   server.on("/manifest.webmanifest", HTTP_GET, handleManifest);
   server.on("/icon-192.png", HTTP_GET, [] { sendIcon(ICON_192, ICON_192_LEN); });
@@ -820,6 +848,7 @@ void loop() {
   server.handleClient();
   ArduinoOTA.handle();
   busyUs += micros() - t0;
+  delay(1);  // give the time to Wi-Fi; not counted as load
   if (millis() - busyWindowStart >= 10000) {
     uint32_t pct = busyUs / ((millis() - busyWindowStart) * 10UL);  // microseconds to percent of the window
     busyPct = pct > 100 ? 100 : pct;

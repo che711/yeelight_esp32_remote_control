@@ -5,7 +5,7 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Lamp</title>
+<title>Yeelight Screen Light Bar Pro (YLTD003)</title>
 <!-- Home-screen app: name, icon, full-screen mode on iPhone and Android -->
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon-192.png">
@@ -36,6 +36,7 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
   #strip { height:6px; border-radius:3px; background:var(--glow-grad); box-shadow:0 0 26px 2px var(--glow); margin:0 0 10px; }
   #status { font-size:13px; color:var(--dim); margin-bottom:16px; }
   #status.bad { color:#ff7a8a; }
+  #status.warn { color:var(--accent); }
 
   .card { background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.03));
           border:1px solid var(--line); border-radius:18px; padding:16px 18px; margin-bottom:16px;
@@ -405,6 +406,13 @@ function setOn(id, on) {
 // off - turned off. The button toggles between lit (on or dim) and off.
 let mainMode = 'off';
 let mainSaved = 70;  // brightness before turning off
+let ctPending = false;  // the temperature was changed while the main light was off: send it with the turn-on
+function takeCt() {
+  if (!ctPending) return {};
+  ctPending = false;
+  return { ct: $('ct').value };
+}
+
 const MAIN_LABELS = { on: 'on', dim: 'dimmed', off: 'off' };
 
 function setMain(mode) {
@@ -446,11 +454,14 @@ document.querySelectorAll('details.card').forEach(d => {
 
 // ---------- Lamp ----------
 
-function setStatus(ok) {
+// why: 'board' - the board did not answer (Wi-Fi, the board is busy or rebooting);
+//      'refused' - the lamp answered but did not accept a command; otherwise the lamp is silent
+const STATUS_TEXT = { board: 'the board is not reachable', refused: 'the lamp refused a command' };
+function setStatus(ok, why) {
   if (tokenNeeded) return;  // "password needed" stays until the password is entered
   const s = $('status');
-  s.textContent = ok ? 'lamp connected' : 'lamp not responding';
-  s.className = ok ? '' : 'bad';
+  s.textContent = ok ? 'lamp connected' : STATUS_TEXT[why] || 'the lamp is not responding';
+  s.className = ok ? '' : why === 'refused' ? 'warn' : 'bad';
 }
 
 let curEffect = 'off';  // off (a solid color) or the name of an effect
@@ -674,8 +685,8 @@ function flush() {
   inflight = true;
   lastSent = Date.now();
   fetchJson('/api/set?' + new URLSearchParams(params), 30000)
-    .then(j => setStatus(j.ok))
-    .catch(() => setStatus(false))
+    .then(j => setStatus(j.ok, j.error === 'refused' ? 'refused' : ''))
+    .catch(() => setStatus(false, 'board'))
     .finally(() => {
       inflight = false;
       if (Object.keys(queued).length) schedule();
@@ -695,6 +706,9 @@ function flush() {
       if (v > 1) mainSaved = v;
       if (mainMode !== 'off') setMain(v <= 1 ? 'dim' : 'on');
     }
+    // The lamp refuses brightness and temperature while the main light is off. The brightness is used by the
+    // next turn-on anyway (mainSaved), the temperature is sent together with it
+    if (mainMode === 'off') { if (id === 'ct') ctPending = true; return; }
     queue({ [id]: $(id).value });
   });
 });
@@ -756,6 +770,8 @@ function leaveRainbow() {
       updateLabel('sat');
     }
     updateLabel(id);
+    // The lamp refuses a color while the backlight is off: the color stays on the sliders for the next turn-on
+    if (!isOn('bg_power')) return;
     queue(usesColor() ? flowParams() : Object.assign({ hue: $('hue').value, sat: $('sat').value }, stop));
   });
 });
@@ -796,7 +812,7 @@ $('power').addEventListener('click', () => {
     $('bright').value = mainSaved;
     updateLabel('bright');
     setMain('on');
-    const params = { main: 'restore', power: 'on' };
+    const params = Object.assign({ main: 'restore', power: 'on' }, takeCt());
     if (!isOn('bg_power')) params.bg_power = 'off';  // the lamp turns both lights on, but the backlight was off
     queue(params, true);
   }
@@ -838,7 +854,7 @@ $('all_power').addEventListener('click', () => {
     setOn('bg_power', true);
     updateSwatch();
     // bg_check=0: after power=on the backlight is already lit, the check would only spend a command
-    queue({ power: 'on', main: 'restore', bg_power: 'on', bg_check: 0,
+    queue({ power: 'on', main: 'restore', ...takeCt(), bg_power: 'on', bg_check: 0,
             hue: $('hue').value, sat: $('sat').value, bg_bright: BG_BRIGHT }, true);
   }
 });
@@ -913,7 +929,7 @@ function refresh(force, applyColor) {
       }
       updateSwatch();
     })
-    .catch(() => setStatus(false))
+    .catch(() => setStatus(false, 'board'))
     .finally(() => { refreshing = false; });
 }
 
