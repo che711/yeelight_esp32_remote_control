@@ -13,7 +13,7 @@
 // Firmware version, shown on the page next to the title. Change it with every release
 // (or pass -DFW_VERSION=\"x.y.z\" in build_flags).
 #ifndef FW_VERSION
-#define FW_VERSION "1.3.2"
+#define FW_VERSION "1.4.1"
 #endif
 
 // The password for /api/*: set it in config.h or build_flags; empty - no password
@@ -65,12 +65,79 @@ uint8_t busyPct = 0;
 
 // ---------- Talking to the lamp ----------
 
-// Pacing of the commands. The lamp accepts about 60 commands per minute and goes silent for a minute or more
-// if it gets more. We keep a short pause between commands and at most 50 commands in any 60 seconds
-// (a margin below the lamp's limit).
+// Pacing of the commands. The lamp's documented limit is 60 commands per minute. When the board opened a new
+// connection for every command, the lamp went silent for about a minute already at ~45 commands per minute;
+// over one open connection it took 45 per minute for 3 minutes without a problem (measured on 2026-12-08).
+// We keep a short pause between commands and at most 36 commands in any 60 seconds.
 const uint32_t CMD_MIN_GAP_MS = 300;
-const int CMD_MAX_PER_MIN = 50;
+const int CMD_MAX_PER_MIN = 36;
 const uint32_t CMD_WAIT_LIMIT_MS = 10000;  // do not block the server longer than this while waiting for a free slot
+uint32_t lampSilentAt = 0;  // when the lamp last failed to answer (0 - it answered the last command)
+
+// The lamp's properties as the board knows them: get_prop fills them, and the lamp's {"method":"props"}
+// notifications on the open connection keep them up to date. /api/state answers from them (see handleState).
+const char *const PROP_NAMES[] = {"power", "bright", "ct", "bg_power", "bg_bright", "bg_hue", "bg_sat",
+                                  "bg_flowing", "bg_rgb", "main_power"};
+const int PROP_N = 10;
+String props[PROP_N];
+uint32_t propsAt = 0;  // when get_prop last filled them; 0 - not known
+
+// {"method":"props","params":{"ct":6400,"bg_power":"on"}}: takes the known properties from a notification
+void onProps(const String &line) {
+  if (!propsAt) return;  // nothing known yet: a whole get_prop comes first
+  int from = line.indexOf("\"params\":{");
+  if (from < 0) return;
+  for (int i = 0; i < PROP_N; i++) {
+    String tag = String("\"") + PROP_NAMES[i] + "\":";  // with the quote: "power" does not match "bg_power"
+    int k = line.indexOf(tag, from);
+    if (k < 0) continue;
+    k += tag.length();
+    int e = k;
+    if (line[k] == '"') e = line.indexOf('"', ++k);
+    else while (e < (int)line.length() && line[e] != ',' && line[e] != '}') e++;
+    if (e > k) props[i] = line.substring(k, e);
+  }
+}
+
+// One connection to the lamp, kept open (see the pacing note above). If it breaks, the next command opens a new one.
+WiFiClient lamp;
+String lampLine;  // the incoming line being collected
+
+void lampClose() {
+  lamp.stop();
+  lampLine = "";
+  propsAt = 0;  // notifications may have been missed: the next /api/state asks the lamp
+}
+
+bool lampConnect() {
+  if (lamp.connected()) return true;
+  lampClose();
+  // 5 s: if the first packet is lost, the board's network stack sends it again only after 3 s
+  if (!lamp.connect(LAMP_IP, LAMP_PORT, 5000)) {
+    Serial.println("lamp: no connection (check LAN Control and the IP)");
+    return false;
+  }
+  lamp.setNoDelay(true);
+  Serial.println("lamp: connected");
+  return true;
+}
+
+// Reads what the lamp has sent so far. Notifications are applied on the way; returns true and the line
+// when the line with idTag arrives
+bool lampRead(const String &idTag, String &reply) {
+  while (lamp.available()) {
+    char ch = (char)lamp.read();
+    if (ch == '\n') {
+      String line = lampLine;
+      lampLine = "";
+      if (idTag.length() && line.indexOf(idTag) >= 0) { reply = line; return true; }
+      if (line.indexOf("\"props\"") >= 0) onProps(line);
+    } else if (ch != '\r' && lampLine.length() < 1024) {
+      lampLine += ch;
+    }
+  }
+  return false;
+}
 
 // Sends one command to the lamp and returns the first line of the reply
 String sendCmd(const String &method, const String &params) {
@@ -95,43 +162,48 @@ String sendCmd(const String &method, const String &params) {
   times[pos] = sentAt;
   pos = (pos + 1) % CMD_MAX_PER_MIN;
 
-  WiFiClient c;
-  if (!c.connect(LAMP_IP, LAMP_PORT, 2000)) {
-    Serial.println("lamp: no connection (check LAN Control and the IP)");
-    return "";
-  }
-  c.setNoDelay(true);
   uint32_t id = cmdId++;
   String idTag = String("\"id\":") + id + ",";
   String json = String("{\"id\":") + id + ",\"method\":\"" + method + "\",\"params\":" + params + "}";
-  c.print(json + "\r\n");  // in one packet: the lamp drops the connection if "\r\n" arrives separately
-  // Wait for the reply for up to 3 seconds, read up to the end of the line.
-  // The timeout is explicit: setTimeout() has different units (seconds or milliseconds) in different core versions.
-  // Before the reply the lamp may send a {"method":"props",...} notification: skip such lines
-  // and wait for the line with our id.
-  String reply, line;
-  uint32_t t0 = millis();
-  bool got = false;
-  while (!got && millis() - t0 < 3000 && (c.connected() || c.available())) {
-    while (c.available()) {
-      char ch = (char)c.read();
-      if (ch == '\n') {
-        if (line.indexOf(idTag) >= 0) { reply = line; got = true; break; }
-        line = "";
-      } else if (ch != '\r') {
-        line += ch;
-      }
+  String reply;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    bool reused = lamp.connected();
+    if (!lampConnect()) break;
+    lampRead("", reply);  // take in the notifications that came while the connection was idle
+    // In one packet: the lamp drops the connection if "\r\n" arrives separately
+    bool written = lamp.print(json + "\r\n") > 0;
+    // Wait for the reply for up to 3 seconds. Before it the lamp may send {"method":"props",...} notifications:
+    // lampRead handles them and waits for the line with our id.
+    bool closed = !written;
+    uint32_t t0 = millis();
+    while (written && millis() - t0 < 3000) {
+      if (lampRead(idTag, reply)) break;
+      if (!lamp.connected() && !lamp.available()) { closed = true; break; }
+      delay(5);
     }
-    if (!got) delay(5);
+    if (reply.length()) break;
+    lampClose();  // the next command starts on a fresh connection
+    // The lamp may close a connection that has been open for a while: then the command is repeated once on a
+    // new one. A lamp that keeps the connection but does not reply (its limit) is not asked again.
+    if (!(closed && reused)) break;
+    Serial.println("lamp: the open connection was closed, repeating the command on a new one");
   }
-  c.stop();
   // Times are board uptime in ms: "waited" is how long the command waited for its turn, the second time is the reply
   Serial.printf("[%lu ms] -> %s  (waited %lu ms)\n[%lu ms] <- %s\n",
                 (unsigned long)sentAt, json.c_str(), (unsigned long)waited, (unsigned long)millis(), reply.c_str());
   if (reply.length() == 0) {
     Serial.println("lamp: connected but no reply (maybe the command limit, wait a minute)");
   }
+  lampSilentAt = reply.length() ? 0 : (millis() | 1);
   return reply;
+}
+
+// From loop(): notifications that come between commands
+void lampPoll() {
+  if (lamp.connected() || lamp.available()) {
+    String unused;
+    lampRead("", unused);
+  }
 }
 
 bool replyOk(const String &reply) {
@@ -229,14 +301,36 @@ void api(const char *path, HTTPMethod method, void (*handler)()) {
   server.on(path, method, [handler]() { if (allowed()) handler(); });
 }
 
+// Every open page asks for the state every 15 s. The board answers from props (kept up to date by the lamp's
+// notifications) and asks the lamp with get_prop at most once per STATE_CACHE_MS, however many pages are open.
+// The kept state is dropped by any command (applySet) and when the connection to the lamp breaks.
+// ?fresh=1 always asks the lamp. After the lamp failed to answer, it is not asked for SILENT_PAUSE_MS:
+// asking would only spend its limit.
+const uint32_t STATE_CACHE_MS = 30000;
+const uint32_t SILENT_PAUSE_MS = 10000;
+
 void handleState() {
-  String reply = sendCmd("get_prop",
-      "[\"power\",\"bright\",\"ct\",\"bg_power\",\"bg_bright\",\"bg_hue\",\"bg_sat\",\"bg_flowing\",\"bg_rgb\",\"main_power\"]");
-  String v[10];
-  int n = parseResult(reply, v, 10);
-  if (n < 7) {
-    server.send(200, "application/json", "{\"ok\":false}");
+  bool fresh = server.hasArg("fresh");
+  String v[PROP_N];
+  int n = PROP_N;
+  if (!fresh && propsAt && lamp.connected() && millis() - propsAt < STATE_CACHE_MS) {
+    for (int i = 0; i < PROP_N; i++) v[i] = props[i];
+  } else if (!fresh && lampSilentAt && millis() - lampSilentAt < SILENT_PAUSE_MS) {
+    server.send(200, "application/json", "{\"ok\":false,\"error\":\"no reply\"}");
     return;
+  } else {
+    String list;
+    for (int i = 0; i < PROP_N; i++) list += String(i ? ",\"" : "[\"") + PROP_NAMES[i] + "\"";
+    String reply = sendCmd("get_prop", list + "]");
+    n = parseResult(reply, v, PROP_N);
+    if (n < 7) {
+      propsAt = 0;
+      server.send(200, "application/json", reply.length() ? "{\"ok\":false,\"error\":\"refused\"}"
+                                                          : "{\"ok\":false,\"error\":\"no reply\"}");
+      return;
+    }
+    for (int i = 0; i < PROP_N; i++) props[i] = i < n ? v[i] : String("");
+    propsAt = millis() | 1;
   }
   String j = "{\"ok\":true";
   // On this lamp "power" means "on" if at least one of the two lights (main or backlight) is on.
@@ -527,6 +621,7 @@ String getA(const char *key) {
 bool lastSetSilent = false;  // the last applySet failed because the lamp did not reply (not because it refused a command)
 
 bool applySet() {
+  propsAt = 0;  // the lamp state is about to change: the next /api/state asks the lamp
   bool allOk = true;
   bool lampSilent = false;  // the lamp did not reply at all: no point trying the remaining commands
   auto run = [&](const String &method, const String &params) {
@@ -539,9 +634,8 @@ bool applySet() {
   if (hasA("power")) {
     run("set_power", String("[\"") + (getA("power") == "on" ? "on" : "off") + "\",\"smooth\",300]");
   }
-  // The lamp turns both lights off at once (power=off). To turn off only the main light the page sends
-  // power=off together with the backlight parameters: the commands run in this order, so the backlight is
-  // set again right after. main=dim dims the main light to the minimum, main=restore returns the brightness.
+  // power=on|off acts on the main light only: the backlight, its effect and its sleep timer keep running
+  // (checked on the lamp). main=dim dims the main light to the minimum, main=restore returns the brightness.
   if (hasA("main")) {
     if (getA("main") == "dim") {
       int saved = getA("main_save").toInt();
@@ -847,6 +941,7 @@ void loop() {
   uint32_t t0 = micros();
   server.handleClient();
   ArduinoOTA.handle();
+  lampPoll();
   busyUs += micros() - t0;
   delay(1);  // give the time to Wi-Fi; not counted as load
   if (millis() - busyWindowStart >= 10000) {

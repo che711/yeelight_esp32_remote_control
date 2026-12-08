@@ -2,7 +2,8 @@
 
 It listens on a TCP port (55443 by default), replies the way the lamp does, records every command
 and watches the lamp's rules:
-  - one command per connection;
+  - the board keeps one connection open and sends every command over it (a new connection per command made
+    the real lamp go silent); connections are counted in the connections list;
   - a pause between commands (the board keeps 0.3 s; the check allows a small margin for the network);
   - no more than 60 commands per minute;
   - color flow (cf) chains are well formed: four numbers per step, mode 1, brightness 1..100, color 0..0xFFFFFF.
@@ -70,6 +71,7 @@ class FakeLamp:
         self.port = port
         self.lock = threading.Lock()
         self.commands = []      # commands since the last clear()
+        self.connections = 0    # connections the board opened since the last clear()
         self.violations = []    # rule violations since the last clear()
         self._times = []        # times of all commands in the session, for the rate limit check
         self._last_t = None
@@ -94,6 +96,7 @@ class FakeLamp:
         with self.lock:
             self.commands = []
             self.violations = []
+            self.connections = 0
 
     def start(self):
         lamp = self
@@ -126,13 +129,21 @@ class FakeLamp:
     # ----- connection handling -----
 
     def _handle(self, h):
-        h.request.settimeout(5)
-        try:
-            line = h.rfile.readline()
-        except (socket.timeout, OSError):
-            return
-        if not line:
-            return
+        with self.lock:
+            self.connections += 1
+        h.request.settimeout(None)  # the connection stays open while the board keeps it
+        while True:
+            try:
+                line = h.rfile.readline()
+            except (socket.timeout, OSError):
+                return
+            if not line:
+                return
+            if not self._command(h, line):
+                return
+
+    def _command(self, h, line):
+        """Handles one command line. Returns False when the connection must be closed."""
         now = time.monotonic()
         try:
             msg = json.loads(line.decode("utf-8"))
@@ -140,7 +151,7 @@ class FakeLamp:
         except (ValueError, KeyError) as e:
             with self.lock:
                 self.violations.append("cannot parse the command %r: %s" % (line, e))
-            return
+            return False
 
         with self.lock:
             self.commands.append(Command(now, method, params, line.decode("utf-8", "replace").strip()))
@@ -150,15 +161,15 @@ class FakeLamp:
 
         if silent:
             time.sleep(4)  # the board waits 3 seconds for a reply and gives up
-            return
+            return False
         try:
             if self.props_before_reply and method != "get_prop":
                 h.wfile.write(b'{"method":"props","params":{"power":"on"}}\r\n')
             h.wfile.write((json.dumps({"id": cid, "result": result}) + "\r\n").encode())
             h.wfile.flush()
         except OSError:
-            pass
-        # one command per connection: after this the lamp does not listen; the board closes it itself
+            return False
+        return True
 
     def _check_rules(self, now, method, params):
         if self._last_t is not None and now - self._last_t < MIN_GAP_S:
@@ -178,11 +189,8 @@ class FakeLamp:
         s = self.state
         if method == "get_prop":
             return [s.get(name, "") for name in params]
-        if method == "set_power":
+        if method == "set_power":  # the main light only: the backlight is not touched (as on the real lamp)
             s["power"] = s["main_power"] = params[0]
-            if params[0] == "off":  # turns both lights off at once
-                s["bg_power"] = "off"
-                s["bg_flowing"] = "0"
         elif method == "set_bright":
             s["bright"] = str(params[0])
         elif method == "set_ct_abx":

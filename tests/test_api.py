@@ -15,6 +15,7 @@ The scene tests temporarily overwrite the scenes on the board and restore the pr
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -27,6 +28,7 @@ from fake_lamp import FakeLamp
 BOARD = os.environ.get("BOARD_URL", "").rstrip("/")
 LAMP_PORT = int(os.environ.get("LAMP_PORT", "55443"))
 TOKEN = os.environ.get("BOARD_TOKEN", "")
+BOARD_CMD_PER_MIN = 36  # CMD_MAX_PER_MIN in main.cpp
 BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -93,6 +95,9 @@ def lamp(lamp_server):
     lamp_server.bg_scene_keeps_off = False
     lamp_server.clear()
     yield lamp_server
+    # The board sends at most BOARD_CMD_PER_MIN commands per minute and skips a command that waits too long.
+    # A pause after each test keeps the whole run below that rate, so the tests do not trip the board's own limit.
+    time.sleep(len(lamp_server.commands) * 60.0 / BOARD_CMD_PER_MIN)
     assert not lamp_server.violations, "the lamp's rules were broken:\n" + "\n".join(lamp_server.violations)
 
 
@@ -132,13 +137,25 @@ def test_system_reports_version(lamp):
 
 
 def test_state(lamp):
-    status, j = api("/api/state")
+    status, j = api("/api/state", {"fresh": 1})
     assert status == 200 and j["ok"] is True
     for key in ("power", "bright", "ct", "bg_power", "bg_bright", "hue", "sat", "bg_flow", "rgb",
                 "effect", "flow_ms", "swing", "main_saved", "sleep_left"):
         assert key in j, key
     assert lamp.methods() == ["get_prop"]
     assert "main_power" in lamp.commands[0].params
+
+
+def test_state_is_kept_for_a_while(lamp):
+    """Several open pages ask for the state, but the lamp gets one get_prop: the board keeps the reply for 10 s."""
+    for _ in range(4):
+        status, j = api("/api/state")
+        assert status == 200 and j["ok"] is True
+    assert lamp.methods().count("get_prop") <= 1
+    set_ok({"ct": 4000})  # a command drops the kept reply
+    lamp.clear()
+    api("/api/state")
+    assert lamp.methods() == ["get_prop"]
 
 
 # ---------- access ----------
@@ -183,34 +200,30 @@ def test_bright_and_ct_are_clamped(lamp):
     assert lamp.commands[1].params[0] == 2700
 
 
-def test_all_off(lamp):
+def test_power_is_the_main_light_only(lamp):
+    """power=off turns off only the main light; the backlight and its effect keep running."""
+    lamp.state.update(bg_power="on", bg_flowing="1")
     assert set_ok({"power": "off"})["ok"]
     assert lamp.methods() == ["set_power"]
     assert lamp.commands[0].params[0] == "off"
-
-
-def test_main_off_brings_backlight_back(lamp):
-    """What the page sends to turn off only the main light while the backlight is on a plain color."""
-    assert set_ok({"power": "off", "bg_power": "on", "bg_check": 0, "hue": 10, "sat": 100, "bg_bright": 100})["ok"]
-    assert lamp.methods() == ["set_power", "bg_set_scene"]  # no check command: bg_check=0
     assert lamp.state["main_power"] == "off"
-    assert lamp.state["bg_power"] == "on"
+    assert lamp.state["bg_power"] == "on" and lamp.state["bg_flowing"] == "1"
 
 
-def test_main_off_brings_effect_back(lamp):
-    """The same while an effect is running: the effect starts again in the same request."""
-    assert set_ok({"power": "off", "bg_flow": "neon", "flow_ms": 3000, "bg_bright": 80, "swing": 0})["ok"]
-    assert lamp.methods() == ["set_power", "bg_set_scene"]
-    assert lamp.commands[1].params[0] == "cf"
-    assert lamp.state["main_power"] == "off"
-    assert lamp.state["bg_power"] == "on"
+def test_all_off(lamp):
+    """What the "Turn everything off" button sends: both lights, the main one first."""
+    lamp.state.update(bg_power="on")
+    assert set_ok({"power": "off", "bg_power": "off"})["ok"]
+    assert lamp.methods() == ["set_power", "bg_set_power"]
+    assert lamp.state["main_power"] == "off" and lamp.state["bg_power"] == "off"
 
 
-def test_main_off_restarts_sleep_timer(lamp):
-    assert set_ok({"power": "off", "bg_sleep": 12, "hue": 30, "sat": 80, "bg_bright": 60})["ok"]
-    assert lamp.methods() == ["set_power", "bg_set_scene"]
-    assert chain(lamp.commands[1])[1][0] == 12 * 60000
-    assert lamp.state["main_power"] == "off"
+def test_all_on(lamp):
+    """What "Turn everything on" sends: the main light with its brightness and the backlight in the slider color."""
+    lamp.state.update(power="off", main_power="off", bg_power="off")
+    assert set_ok({"power": "on", "main": "restore", "bg_power": "on", "hue": 30, "sat": 80, "bg_bright": 100})["ok"]
+    assert lamp.methods()[:3] == ["set_power", "set_bright", "bg_set_scene"]
+    assert lamp.state["main_power"] == "on" and lamp.state["bg_power"] == "on"
 
 
 # ---------- backlight ----------
@@ -371,6 +384,25 @@ def test_silent_lamp_stops_the_chain(lamp):
     j = set_ok({"power": "on", "bright": 50, "ct": 4000})
     assert j["ok"] is False and j["error"] == "no reply"
     assert lamp.methods() == ["set_power"]  # the remaining commands are not tried
+
+
+def test_commands_share_one_connection(lamp):
+    """A new connection for every command made the real lamp go silent: the board keeps one open."""
+    set_ok({"bright": 40})
+    set_ok({"ct": 3000})
+    set_ok({"bright": 60, "ct": 5000})
+    assert lamp.methods() == ["set_bright", "set_ct_abx", "set_bright", "set_ct_abx"]
+    assert lamp.connections <= 1
+
+
+def test_board_reconnects_after_the_lamp_closes(lamp):
+    """The silent lamp closes the connection; the next command must go through on a new one."""
+    lamp.silent = True
+    set_ok({"bright": 40})
+    lamp.silent = False
+    lamp.clear()
+    assert set_ok({"bright": 50})["ok"]
+    assert lamp.methods() == ["set_bright"]
 
 
 def test_silent_connection_does_not_block_the_board(lamp):

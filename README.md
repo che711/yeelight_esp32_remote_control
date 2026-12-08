@@ -7,7 +7,7 @@ The project exists because the original remote was lost. The Yeelight cloud is n
 ## Features
 
 - **Quick controls (top block, always visible):** two power tiles (main light and backlight), a "Turn everything off / on" button and one grid with every backlight scheme: Solid, White, color cycling (Rainbow, Warm, Cold, Neon, Pastel) and effects (Wave, Campfire, Candle, Sunset, Sunrise, Storm, Ocean, Lava, Heartbeat, Garland, Police). A scheme button turns the backlight on by itself; the lit scheme is highlighted.
-- **Main light settings (collapsed):** brightness and color temperature; the header shows the current values. Turning the main light off keeps the backlight lit (the page sets the backlight again right after the lamp turns both lights off).
+- **Main light settings (collapsed):** brightness and color temperature; the header shows the current values. The main light and the backlight are switched separately: turning the main light off does not touch the backlight or its effect.
 - **Backlight settings (collapsed):** "Lock color" (stops an effect on the current color), effect speed, "Brightness swing" for color cycling, color and saturation. The backlight brightness is always 100%.
 - **Sleep timer:** the backlight fades out over the chosen time (up to 120 minutes on the page, up to 240 through the API).
 - **Scenes:** up to 8 saved backlight settings, stored in the board's memory and kept across reboots.
@@ -82,7 +82,8 @@ curl "<address>/api/set?bg_power=on&hue=0&sat=100&bg_bright=80"   # red backligh
 curl "<address>/api/set?bg_flow=fire&flow_ms=2000&bg_bright=80"   # campfire
 curl "<address>/api/set?bg_flow=sunset&flow_ms=900000"            # sunset over 15 minutes
 curl "<address>/api/set?bg_sleep=30&hue=30&sat=80&bg_bright=60"   # sleep timer for 30 minutes
-curl "<address>/api/set?power=off"                                # turn everything off
+curl "<address>/api/set?power=off"                                # turn the main light off
+curl "<address>/api/set?power=off&bg_power=off"                   # turn everything off
 curl -G "<address>/api/scene" --data-urlencode "name=Evening"     # start a scene
 ```
 
@@ -92,7 +93,7 @@ Parameters can be combined with `&`.
 
 | Parameter | Value |
 |---|---|
-| `power` | `on`, `off`: both lights at once |
+| `power` | `on`, `off`: the main light only (the backlight is `bg_power`; everything off: `power=off&bg_power=off`) |
 | `main` | `dim`, `restore`: dim the main light to 1% or return its brightness (`main_save` remembers the current one) |
 | `bright`, `ct` | main light brightness 1-100, temperature 2700-6500 K |
 | `bg_power` | `on`, `off`: the backlight |
@@ -127,9 +128,10 @@ Parameters can be combined with `&`.
 
 The remote is built the way it is because of these:
 
-- The lamp accepts about 60 commands per minute, otherwise it goes silent. The board keeps at least 0.3 s between commands and sends no more than 50 commands in any 60 seconds (if the limit is reached it waits for up to 10 seconds, then skips the command). The page sends slider commands no more than once per 1.2 s.
+- The lamp's documented limit is 60 commands per minute, but when it gets a new connection for every command it goes silent for about a minute already at ~45 per minute (it accepts the connection and does not reply). It also sometimes does not accept a new connection at all for several seconds. Over one open connection it took 45 commands per minute for 3 minutes without a problem. So the board keeps one connection to the lamp open and sends every command over it; if the connection breaks, the next command opens a new one (and a command that hit a closed connection is repeated once). The board also keeps at least 0.3 s between commands and sends no more than 36 commands in any 60 seconds (if the limit is reached it waits for up to 10 seconds, then skips the command). The page sends slider commands no more than once per 2 s.
+- Over the open connection the lamp sends a notification on every change, also changes made from the Yeelight app or the remote. The board keeps the lamp state from them, so `/api/state` usually costs no lamp command: the board asks the lamp with `get_prop` at most once per 30 s, after any command, and after the connection was reopened. `/api/state?fresh=1` always asks the lamp. After the lamp failed to answer, the board does not ask it for the state for 10 s.
 - The `bg_set_power on` command replies "ok" but does not turn the backlight on. So the backlight is turned on with a `bg_set_scene` scene; then the board checks `bg_power` and, if needed, switches it with `bg_toggle`.
-- There is no command to turn off only the main light: `set_power` and `toggle` act on both lights. So the page turns both lights off and, in the same request, sets the backlight again. The backlight blinks for a moment, a running effect starts over and a sleep timer is restarted with the time left. The API still has `main=dim`, which dims the main light to 1%.
+- `set_power` acts on the main light only, in both directions: the backlight, its effect and its sleep timer keep running (checked on the lamp on 2026-12-08). So "Turn everything off" sends `power=off` and `bg_power=off`. `bg_power=off` on a backlight that is already off replies "ok". The API also has `main=dim`, which dims the main light to 1%.
 - The `power` property means "the main light or the backlight is on". The state of the main light is reported by `main_power`.
 
 ## Tests

@@ -601,10 +601,10 @@ function hsvCss(h, s) {
   return 'rgb(' + to255(r) + ',' + to255(g) + ',' + to255(b) + ')';
 }
 
-// The lamp accepts about 60 commands per minute; above that it goes silent for a minute or more.
-// So requests from the sliders go out no more than once per 1.2 s, and while a slider moves only the last value is kept.
+// The lamp goes silent for about a minute if it gets too many commands (it happened at ~45 per minute).
+// So requests from the sliders go out no more than once per 2 s, and while a slider moves only the last value is kept.
 // Button and switch presses are sent at once (urgent): they are rare and there is no reason to wait.
-const MIN_GAP_MS = 1200;
+const MIN_GAP_MS = 2000;
 let lastSent = 0;
 let timer = null;
 let syncAfterSend = false;  // after a command read the lamp state: 'lock' - the color too, 'state' - only the switches
@@ -786,35 +786,21 @@ $('white').addEventListener('click', () => {
   queue(flowOn() ? flowParams() : solidParams(wasOn), true);
 });
 
-// The lamp has no command to turn off only the main light: it turns both lights off at once.
-// So to turn off the main light we turn everything off and, in the same request, set the backlight again.
-// The backlight blinks for a moment; a running effect starts over, a sleep timer is restarted with the time left.
-function backlightParams() {
-  if (!isOn('bg_power')) return {};
-  const color = { hue: $('hue').value, sat: $('sat').value, bg_bright: BG_BRIGHT };
-  const left = sleepEnd ? Math.round((sleepEnd - Date.now()) / 1000) : 0;
-  if (left > 0) return Object.assign({ bg_sleep: Math.max(1, Math.ceil(left / 60)) }, color);
-  return flowOn() ? flowParams() : Object.assign({ bg_power: 'on', bg_check: 0 }, color);  // bg_check=0: skip the check, it saves a command
-}
-
+// power=on|off acts on the main light only (checked on the lamp on 2026-12-08): the backlight, its effect
+// and the sleep timer keep running. The backlight has its own commands (bg_power, bg_flow, ...).
 $('power').addEventListener('click', () => {
   syncAfterSend = 'state';  // in a second we check the buttons against the lamp
   if (mainMode !== 'off') {
-    // Turn the main light off; the backlight is brought back by the same request
     const cur = +$('bright').value;
     if (cur > 1) mainSaved = cur;
     setMain('off');
-    const params = Object.assign({ power: 'off' }, backlightParams());
-    queue(params, true);
-    if (params.bg_sleep) sleepEnd = Date.now() + params.bg_sleep * 60000;  // the timer was restarted
+    queue({ power: 'off' }, true);
   } else {
-    // Turn the lamp on and return the previous brightness
+    // Turn the main light on and return the previous brightness
     $('bright').value = mainSaved;
     updateLabel('bright');
     setMain('on');
-    const params = Object.assign({ main: 'restore', power: 'on' }, takeCt());
-    if (!isOn('bg_power')) params.bg_power = 'off';  // the lamp turns both lights on, but the backlight was off
-    queue(params, true);
+    queue(Object.assign({ power: 'on', main: 'restore' }, takeCt()), true);
   }
 });
 
@@ -834,8 +820,8 @@ $('bg_power').addEventListener('click', () => {
   }
 });
 
-// Both lights with one press. Off: one command turns both off.
-// On: the lamp turns both on, the main light gets its previous brightness, the backlight the color from the sliders
+// Both lights with one press: power for the main light and bg_power for the backlight in one request.
+// On: the main light gets its previous brightness, the backlight the color from the sliders
 $('all_power').addEventListener('click', () => {
   syncAfterSend = 'state';
   if (anyLit()) {
@@ -845,16 +831,14 @@ $('all_power').addEventListener('click', () => {
     setEffect('off');
     setOn('bg_power', false);
     updateSwatch();
-    sleepEnd = 0;  // turning everything off also stops the sleep timer on the lamp
-    queue({ power: 'off' }, true);
+    queue({ power: 'off', bg_power: 'off' }, true);  // bg_power also cancels the sleep timer on the page
   } else {
     $('bright').value = mainSaved;
     updateLabel('bright');
     setMain('on');
     setOn('bg_power', true);
     updateSwatch();
-    // bg_check=0: after power=on the backlight is already lit, the check would only spend a command
-    queue({ power: 'on', main: 'restore', ...takeCt(), bg_power: 'on', bg_check: 0,
+    queue({ power: 'on', main: 'restore', ...takeCt(), bg_power: 'on',
             hue: $('hue').value, sat: $('sat').value, bg_bright: BG_BRIGHT }, true);
   }
 });
@@ -871,7 +855,7 @@ function refresh(force, applyColor) {
   const actionAtStart = lastAction;
   fetchJson('/api/state', 10000)
     .then(j => {
-      setStatus(j.ok);
+      setStatus(j.ok, j.error === 'refused' ? 'refused' : '');
       if (!j.ok) return;
       if (!force && lastAction !== actionAtStart) return;  // the sliders were touched while the request ran: the reply is stale
       if (j.main_saved > 1) mainSaved = j.main_saved;
@@ -949,7 +933,8 @@ const API_EXAMPLES = [
   ['Sleep timer for 30 minutes', b => `curl "${b}/api/set?bg_sleep=30&hue=30&sat=80&bg_bright=60"`],
   ['Stop the effect', b => `curl "${b}/api/set?bg_flow=off"`],
   ['Turn the backlight off', b => `curl "${b}/api/set?bg_power=off"`],
-  ['Turn everything off', b => `curl "${b}/api/set?power=off"`],
+  ['Turn the main light off', b => `curl "${b}/api/set?power=off"`],
+  ['Turn everything off', b => `curl "${b}/api/set?power=off&bg_power=off"`],
   ['List of saved scenes', b => `curl ${b}/api/scenes`],
   ['Start a scene by name', b => `curl -G "${b}/api/scene" --data-urlencode "name=Evening"`],
   ['Board information', b => `curl ${b}/api/system`],
@@ -960,7 +945,7 @@ const API_EXAMPLES = [
 // The effect names in the help text come from the EFFECTS table
 const boardNames = keys => keys.map(k => EFFECTS[k].board).join(', ');
 const API_PARAMS = [
-  ['power=on|off', 'both lights at once (main light and backlight)'],
+  ['power=on|off', 'the main light only; the backlight is bg_power'],
   ['main=dim|restore', 'dim the main light to the minimum or return its previous brightness'],
   ['bright=1..100, ct=2700..6500', 'main light brightness and color temperature'],
   ['bg_power=on|off', 'turn the backlight on or off; the color can be set at the same time'],
