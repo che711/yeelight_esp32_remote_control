@@ -6,6 +6,7 @@
 #include <WiFi.h>
 #include <Wire.h>
 #include <U8g2lib.h>
+#include "battery.h"
 
 #if OLED_SH1106
 U8G2_SH1106_128X64_NONAME_F_HW_I2C oled(OLED_FLIP ? U8G2_R2 : U8G2_R0);
@@ -228,13 +229,35 @@ String effectName(const LampView &v) {
   return v.effect;
 }
 
+// The battery in the top right corner: an icon filled by the charge, and the percent to its left if the
+// address leaves room. While charging the fill runs from empty to full; below 10% the icon blinks.
+void drawBattery(int leftFree) {
+  BatteryView b;
+  batteryView(b);
+  if (!b.present) return;
+  uint32_t tick = millis() / 500;
+  const int x = 128 - 14;  // body 12 + tip 2
+  if (b.charging || b.pct > 10 || tick % 2) {
+    int fill = b.charging ? (tick % 5) * 25 : b.pct;
+    oled.drawFrame(x, 2, 12, 8);
+    oled.drawBox(x + 12, 4, 2, 4);
+    oled.drawBox(x + 2, 4, 8 * fill / 100, 4);
+  }
+  String t = String(b.pct) + "%";
+  oled.setFont(u8g2_font_6x10_tr);
+  int tx = x - 2 - oled.getStrWidth(t.c_str());
+  if (tx >= leftFree + 3) oled.drawStr(tx, 10, t.c_str());
+}
+
 void drawState() {
   LampView v;
   lampView(v);
   bool wifi = WiFi.status() == WL_CONNECTED;
 
   oled.setFont(u8g2_font_7x13B_tr);
-  oled.drawStr(0, 11, wifi ? WiFi.localIP().toString().c_str() : "Wi-Fi...");
+  String top = wifi ? WiFi.localIP().toString() : String("Wi-Fi...");
+  oled.drawStr(0, 11, top.c_str());
+  drawBattery(oled.getStrWidth(top.c_str()));
   oled.drawHLine(0, 14, 128);
 
   oled.setFont(u8g2_font_6x10_tr);
