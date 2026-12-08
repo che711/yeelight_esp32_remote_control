@@ -281,6 +281,10 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
     <div class="kv"><span>Server load</span><span id="sys_busy">—</span></div>
     <div class="bar"><i id="sys_busy_bar"></i></div>
     <div class="kv"><span>Chip temperature</span><span id="sys_temp">—</span></div>
+    <div id="sys_batt_box" hidden>
+      <div class="kv"><span>Battery</span><span id="sys_batt">—</span></div>
+      <div class="bar"><i id="sys_batt_bar"></i></div>
+    </div>
     <div class="kv"><span>Wi-Fi</span><span id="sys_wifi">—</span></div>
     <div class="kv"><span>IP address</span><span id="sys_ip">—</span></div>
     <div class="kv"><span>MAC address</span><span id="sys_mac">—</span></div>
@@ -1092,6 +1096,15 @@ function loadSystem() {
       $('sys_busy').textContent = j.busy + '%';
       setBar('sys_busy_bar', j.busy);
       $('sys_temp').textContent = j.temp === null ? 'n/a' : j.temp.toFixed(1) + ' °C';
+      // The battery fields come only from a board that measures an 18650 (BATT_ENABLED)
+      $('sys_batt_box').hidden = !('batt_mv' in j);
+      if (j.batt_mv === null) {
+        $('sys_batt').textContent = 'no cell, or the switch is off';
+        setBar('sys_batt_bar', 0);
+      } else if (j.batt_mv !== undefined) {
+        $('sys_batt').textContent = (j.batt_mv / 1000).toFixed(2) + ' V, ' + j.batt_pct + '%' + (j.batt_chg ? ', charging' : '');
+        setBar('sys_batt_bar', j.batt_pct);
+      }
       $('sys_wifi').textContent = j.ssid + ', ' + j.rssi + ' dBm (' + wifiQuality(j.rssi) + ')';
       $('sys_ip').textContent = j.ip;
       $('sys_mac').textContent = j.mac;

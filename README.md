@@ -16,6 +16,7 @@ The project exists because the original remote was lost. The Yeelight cloud is n
 - **Home-screen app:** "Add to Home Screen" on a phone gives the remote its own icon and opens it without the browser bar.
 - **Firmware update over Wi-Fi:** from the System block (pick `firmware.bin`) or from PlatformIO (`pio run -e ota -t upload`).
 - **Panel on the board (optional):** a rotary encoder turns the main light brightness and switches everything off with a press; a small screen shows the board's address and the state of both lights. See [Panel: encoder and screen](#panel-encoder-and-screen).
+- **Battery (optional):** the board runs from an 18650 cell charged by a TP4056 module; the screen and the System block show the charge. See [Battery: 18650 and TP4056](#battery-18650-and-tp4056).
 - **Protection:** other web sites cannot switch the lamp through your browser; an optional password (`API_TOKEN`) for the page and the API.
 
 The effects run on the lamp itself; the board only starts them. At any moment the whole backlight shows one color: the lamp cannot show different colors along its length.
@@ -26,6 +27,7 @@ The effects run on the lamp itself; the board only starts them. At any moment th
 - A Yeelight Screen Light Bar Pro on the same Wi-Fi network.
 - LAN Control enabled for the lamp in the Yeelight app.
 - Optional, for the panel: a rotary encoder module with a button (KY-040 or similar) and a 0.96" OLED screen 128x64 with I2C (SSD1306).
+- Optional, for battery power: an 18650 cell, a TP4056 charger module with protection (pads `B+ B- OUT+ OUT-`), a switch, a Schottky diode (1N5817, SS14 or similar) and two 100 kΩ resistors.
 - [PlatformIO](https://platformio.org/) (pioarduino platform, Arduino framework).
 - For the tests and checks: Python 3 and Node.js.
 
@@ -83,7 +85,7 @@ The board works without them; if they are connected, the lamp can be controlled 
 | Short press | Everything off. If everything is already off: both lights on (main light at its last brightness), like "Turn everything off / on" on the page. |
 | Long press (0.7 s) | Backlight on / off. |
 
-The screen shows the board's address (open it in a browser), the main light (`off` or brightness with a bar), the backlight (`off`, `color`, the effect's name or the sleep timer) and a status line: `<WIFI_HOSTNAME>.local`, `lamp: no reply`, `no Wi-Fi` or what the last press did. While the knob turns, the screen shows the brightness in large digits.
+The screen shows the board's address (open it in a browser), the battery charge in the top right corner (if a battery is measured), the main light (`off` or brightness with a bar), the backlight (`off`, `color`, the effect's name or the sleep timer) and a status line: `<WIFI_HOSTNAME>.local`, `lamp: no reply`, `no Wi-Fi` or what the last press did. While the knob turns, the screen shows the brightness in large digits.
 
 The screen turns off 30 s after the last turn or press, so the picture does not burn into the OLED. Any turn or press turns it on again and acts at once. While the screen is off the panel sends the lamp nothing; while it is on, it reads the lamp's state when the kept one is older than 30 s, like an open page.
 
@@ -115,14 +117,14 @@ Where the pins are on the board (from the Waveshare pin list; which end is pin 1
  GPIO0  <- encoder CLK   GPIO15
  GPIO1  <- encoder DT    GPIO18  -> screen SDA
  GPIO2  <- encoder SW    GPIO19  -> screen SCL
- GPIO3                   GPIO20
+ GPIO3  <- battery       GPIO20
  GPIO4                   GPIO21
  GPIO5                   GPIO22
 ```
 
 3V3 and GND are on the left edge only: the screen's `VCC` and `GND` go there too, next to the encoder's wires (join them on a breadboard or solder two wires to one pin).
 
-Other pins can be set in `config.h`; GPIO3 and GPIO20-22 are free. Do not use:
+Other pins can be set in `config.h`; GPIO20-22 are free (GPIO3 too, if there is no battery). Do not use:
 
 - GPIO8: the board's RGB LED; it must also be high at reset for the board to enter download mode;
 - GPIO9: the BOOT button;
@@ -151,6 +153,66 @@ All are optional; the defaults are in `src/panel.h`.
 ```
 
 If the screen does not answer at start, the monitor prints `panel: no screen at 0x3C ...` and the encoder works without it.
+
+## Battery: 18650 and TP4056
+
+The board can run without a cable: from an 18650 Li-ion cell that a TP4056 module charges over its own USB port. The board measures the cell's voltage and shows the charge on the screen (top right corner) and in the System block of the page.
+
+### Wiring
+
+```text
+                  TP4056 (with protection)
+ 18650 +  ─────── B+             OUT+ ─── switch ──┬──►|── 5V    ESP32-C6-Zero
+ 18650 -  ─────── B-             OUT- ─────────────┼──────── GND
+                                                   │
+                                                 100 kΩ
+                                                   ├──────── GPIO3
+                                                 100 kΩ
+                                                   │
+                                                  GND
+ USB port of the TP4056: charging
+```
+
+| From | To |
+|---|---|
+| cell `+` | TP4056 `B+` |
+| cell `-` | TP4056 `B-` |
+| TP4056 `OUT+` | the switch |
+| the switch | the diode's anode; the cathode (the side with the stripe) goes to the board's `5V` |
+| the switch | 100 kΩ to the board's `GPIO3` |
+| board `GPIO3` | 100 kΩ to `GND` |
+| TP4056 `OUT-` | board `GND` |
+| TP4056 `CHRG` (optional) | board `GPIO20`, see below |
+
+Why it is wired this way:
+
+- **The cell goes to `5V`, not to `3V3`.** A full cell gives 4.2 V, and the 3V3 pin takes at most 3.6 V. The 5V pin goes through the board's regulator, which makes 3.3 V. With the diode in the way the board works until the cell drops to about 3.4 V; the charge shows 0% there.
+- **The diode.** When the board's own USB cable is plugged in, its 5 V is on the 5V pin. Without the diode it would flow into `OUT+` and charge the cell past the TP4056, with no current limit. With the diode the board can be flashed over USB with the switch on.
+- **A module with protection.** The one with six pads (`IN+ IN- B+ B- OUT+ OUT-`, chips DW01A and 8205A next to the TP4056) cuts the cell off at ~2.5 V and on a short circuit. The module with four pads (`IN+ IN- B+ B-`) has no protection: with it, use a protected cell.
+- **The board's `GND` goes to `OUT-`, not to `B-`:** the protection switches the minus side.
+- **The divider is after the switch:** with the switch off it takes nothing from the cell. The board then shows "no cell, or the switch is off".
+- 100 kΩ + 100 kΩ halve the voltage: 4.2 V becomes 2.1 V on the pin, the ADC measures up to ~3.1 V. A 100 nF capacitor from GPIO3 to GND (optional) makes the readings steadier.
+
+**Charging:** plug a USB cable into the TP4056's port. The red LED is on while it charges, the blue (or green) one when the cell is full. The module charges with 1 A, which suits an 18650. The board may stay on while charging.
+
+**Charging indicator (optional):** the board shows "charging" when it sees the TP4056's `CHRG` pin pulled low. The module has no pad for it: solder a thin wire to pin 7 of the TP4056 chip (counting from the dot; this pin also goes to the red LED) and connect it to a free board pin, for example GPIO20, then set `BATT_CHRG_PIN 20`. Without it the charge level is still shown.
+
+**How long a cell lasts:** the board keeps Wi-Fi on all the time, so it is days, not weeks. An ESP32 on Wi-Fi usually draws 50-100 mA, so a 3000 mAh cell lasts about 30-60 hours (not measured on this board). The screen turns off by itself (`SCREEN_SLEEP_S`), which helps a little.
+
+### Settings in `config.h`
+
+Defaults are in `src/battery.h`. Without `BATT_ENABLED 1` the board measures nothing and the page does not show the Battery row.
+
+```cpp
+#define BATT_ENABLED  1      // 1 - the board runs from an 18650 and measures it
+#define BATT_PIN      3      // the middle of the divider; an ADC1 pin (GPIO0-GPIO6)
+#define BATT_SCALE    2.0f   // (R1 + R2) / R2 of the divider
+#define BATT_CHRG_PIN -1     // the TP4056 CHRG pin; -1 - not wired
+```
+
+**Calibration:** measure the cell with a multimeter (switch on) and compare it with the voltage in the System block. If they differ, set `BATT_SCALE` to `2.0 * <multimeter> / <page>`. Resistors have a tolerance of 1-5%, so a difference of a few hundredths of a volt is normal.
+
+The charge level comes from the voltage and is approximate: under the Wi-Fi load the voltage sags a little, and while the cell charges it reads higher than it is. The monitor prints the voltage every 10 s: `Wi-Fi ok, page: http://..., battery 3.92 V 72%`.
 
 ## Using it from a terminal
 
@@ -258,6 +320,7 @@ The workflow `.github/workflows/ci.yml` runs on every push and pull request:
 ├── src/
 │   ├── main.cpp               firmware: lamp connection, API, effects, scenes
 │   ├── panel.h, panel.cpp     encoder and screen on the board, their pins and options
+│   ├── battery.h, battery.cpp the 18650 voltage and the TP4056 charging signal
 │   ├── index_html.h           the web page as one string (HTML, CSS, JS)
 │   ├── icons.h                the app icons (generated by tools/make_icons.py)
 │   └── config.h               your Wi-Fi and lamp settings (not committed)
