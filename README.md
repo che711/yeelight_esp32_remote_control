@@ -15,6 +15,7 @@ The project exists because the original remote was lost. The Yeelight cloud is n
 - **Terminal API block:** ready-made `curl` commands with a copy button.
 - **Home-screen app:** "Add to Home Screen" on a phone gives the remote its own icon and opens it without the browser bar.
 - **Firmware update over Wi-Fi:** from the System block (pick `firmware.bin`) or from PlatformIO (`pio run -e ota -t upload`).
+- **Panel on the board (optional):** a rotary encoder turns the main light brightness and switches everything off with a press; a small screen shows the board's address and the state of both lights. See [Panel: encoder and screen](#panel-encoder-and-screen).
 - **Protection:** other web sites cannot switch the lamp through your browser; an optional password (`API_TOKEN`) for the page and the API.
 
 The effects run on the lamp itself; the board only starts them. At any moment the whole backlight shows one color: the lamp cannot show different colors along its length.
@@ -24,6 +25,7 @@ The effects run on the lamp itself; the board only starts them. At any moment th
 - A Waveshare ESP32-C6-Zero board.
 - A Yeelight Screen Light Bar Pro on the same Wi-Fi network.
 - LAN Control enabled for the lamp in the Yeelight app.
+- Optional, for the panel: a rotary encoder module with a button (KY-040 or similar) and a 0.96" OLED screen 128x64 with I2C (SSD1306).
 - [PlatformIO](https://platformio.org/) (pioarduino platform, Arduino framework).
 - For the tests and checks: Python 3 and Node.js.
 
@@ -70,6 +72,61 @@ A file that arrives broken or cut off is not switched to: the board keeps runnin
 Open the page on the phone and choose "Add to Home Screen" (Safari: the Share button; Chrome: the ⋮ menu). On iPhone the remote then opens full-screen like an app. On Android over plain `http://` Chrome adds a shortcut with the icon that opens in a browser tab: a full install needs HTTPS, which the board does not have.
 
 The Wi-Fi power is limited to 8.5 dBm: on this board the radio does not work at full power.
+
+## Panel: encoder and screen
+
+The board works without them; if they are connected, the lamp can be controlled without a phone.
+
+| Action | What it does |
+|---|---|
+| Turn | Main light brightness: 1%, 5%, 10% ... 100% (5% per click). Turning down past 1% turns the main light off, turning up from off turns it on. The backlight is not touched. |
+| Short press | Everything off. If everything is already off: both lights on (main light at its last brightness), like "Turn everything off / on" on the page. |
+| Long press (0.7 s) | Backlight on / off. |
+
+The screen shows the board's address (open it in a browser), the main light (`off` or brightness with a bar), the backlight (`off`, `color`, the effect's name or the sleep timer) and a status line: `<WIFI_HOSTNAME>.local`, `lamp: no reply`, `no Wi-Fi` or what the last press did. While the knob turns, the screen shows the brightness in large digits.
+
+The screen turns off 30 s after the last turn or press, so the picture does not burn into the OLED. Any turn or press turns it on again and acts at once. While the screen is off the panel sends the lamp nothing; while it is on, it reads the lamp's state when the kept one is older than 30 s, like an open page.
+
+The knob does not send every click: the lamp takes at most 36 commands a minute from the board. While the knob turns, the brightness goes to the lamp at most every 2 s; when it stops, the last value goes after 0.3 s.
+
+### Wiring
+
+Power both modules from **3V3**, not 5V: the encoder module has pull-up resistors to its `+` pin, and 5V on the board's pins damages them.
+
+| Module | Pin | ESP32-C6-Zero |
+|---|---|---|
+| Encoder | `CLK` | GPIO0 |
+| Encoder | `DT` | GPIO1 |
+| Encoder | `SW` | GPIO2 |
+| Encoder | `+` | 3V3 |
+| Encoder | `GND` | GND |
+| Screen | `SDA` | GPIO18 |
+| Screen | `SCL` | GPIO19 |
+| Screen | `VCC` | 3V3 |
+| Screen | `GND` | GND |
+
+Other pins can be set in `config.h`. Do not use GPIO8 (the board's RGB LED), GPIO9 (BOOT button), GPIO12/13 (USB) and the strapping pins GPIO4, 5, 15.
+
+### Settings in `config.h`
+
+All are optional; the defaults are in `src/panel.h`.
+
+```cpp
+#define PANEL_ENABLED  1      // 0 - no encoder and no screen
+#define ENC_PIN_A      0      // CLK
+#define ENC_PIN_B      1      // DT
+#define ENC_PIN_SW     2      // the button
+#define ENC_REVERSE    0      // 1 - brightness goes the wrong way
+#define ENC_HALF_STEP  0      // 1 - the brightness changes only every second click
+#define OLED_SDA       18
+#define OLED_SCL       19
+#define OLED_ADDR      0x3C   // some screens use 0x3D
+#define OLED_SH1106    0      // 1 - the screen has an SH1106 chip (the picture is shifted by 2 columns otherwise)
+#define OLED_FLIP      0      // 1 - turn the picture by 180 degrees
+#define SCREEN_SLEEP_S 30     // the screen turns off after this many seconds; 0 - never
+```
+
+If the screen does not answer at start, the monitor prints `panel: no screen at 0x3C ...` and the encoder works without it.
 
 ## Using it from a terminal
 
@@ -156,6 +213,8 @@ The board tests use a fake lamp, `tests/fake_lamp.py`: the test sends requests t
 
    If the lamp port is not 55443, add `LAMP_PORT=<port>`.
 
+Do not touch the encoder while the tests run: its commands would mix with the tests' commands.
+
 The scene tests temporarily overwrite the scenes on the board and restore the previous ones at the end. After the tests put the real lamp address back into `config.h`.
 
 You can see which commands the board sends to the lamp without the tests too: `python3 tests/fake_lamp.py`.
@@ -174,6 +233,7 @@ The workflow `.github/workflows/ci.yml` runs on every push and pull request:
 ├── .github/workflows/ci.yml   checks and firmware build
 ├── src/
 │   ├── main.cpp               firmware: lamp connection, API, effects, scenes
+│   ├── panel.h, panel.cpp     encoder and screen on the board, their pins and options
 │   ├── index_html.h           the web page as one string (HTML, CSS, JS)
 │   ├── icons.h                the app icons (generated by tools/make_icons.py)
 │   └── config.h               your Wi-Fi and lamp settings (not committed)

@@ -9,11 +9,12 @@
 #include "config.h"
 #include "index_html.h"
 #include "icons.h"
+#include "panel.h"
 
 // Firmware version, shown on the page next to the title. Change it with every release
 // (or pass -DFW_VERSION=\"x.y.z\" in build_flags).
 #ifndef FW_VERSION
-#define FW_VERSION "1.4.1"
+#define FW_VERSION "1.5.0"
 #endif
 
 // The password for /api/*: set it in config.h or build_flags; empty - no password
@@ -73,6 +74,7 @@ const uint32_t CMD_MIN_GAP_MS = 300;
 const int CMD_MAX_PER_MIN = 36;
 const uint32_t CMD_WAIT_LIMIT_MS = 10000;  // do not block the server longer than this while waiting for a free slot
 uint32_t lampSilentAt = 0;  // when the lamp last failed to answer (0 - it answered the last command)
+uint32_t lampCmdAt = 0;     // when the last command was sent
 
 // The lamp's properties as the board knows them: get_prop fills them, and the lamp's {"method":"props"}
 // notifications on the open connection keep them up to date. /api/state answers from them (see handleState).
@@ -159,6 +161,7 @@ String sendCmd(const String &method, const String &params) {
   uint32_t sentAt = millis();
   uint32_t waited = sentAt - waitStart;
   lastCmd = sentAt;
+  lampCmdAt = sentAt;
   times[pos] = sentAt;
   pos = (pos + 1) % CMD_MAX_PER_MIN;
 
@@ -309,33 +312,42 @@ void api(const char *path, HTTPMethod method, void (*handler)()) {
 const uint32_t STATE_CACHE_MS = 30000;
 const uint32_t SILENT_PAUSE_MS = 10000;
 
-void handleState() {
-  bool fresh = server.hasArg("fresh");
+// Makes sure props hold the lamp's state: asks the lamp unless the kept state is fresh (see above).
+// Returns nullptr if props are good, otherwise why not: "no reply" or "refused". Also used by the panel.
+const char *refreshProps(bool fresh) {
+  if (!fresh && propsAt && lamp.connected() && millis() - propsAt < STATE_CACHE_MS) return nullptr;
+  if (!fresh && lampSilentAt && millis() - lampSilentAt < SILENT_PAUSE_MS) return "no reply";
+  String list;
+  for (int i = 0; i < PROP_N; i++) list += String(i ? ",\"" : "[\"") + PROP_NAMES[i] + "\"";
+  String reply = sendCmd("get_prop", list + "]");
   String v[PROP_N];
-  int n = PROP_N;
-  if (!fresh && propsAt && lamp.connected() && millis() - propsAt < STATE_CACHE_MS) {
-    for (int i = 0; i < PROP_N; i++) v[i] = props[i];
-  } else if (!fresh && lampSilentAt && millis() - lampSilentAt < SILENT_PAUSE_MS) {
-    server.send(200, "application/json", "{\"ok\":false,\"error\":\"no reply\"}");
-    return;
-  } else {
-    String list;
-    for (int i = 0; i < PROP_N; i++) list += String(i ? ",\"" : "[\"") + PROP_NAMES[i] + "\"";
-    String reply = sendCmd("get_prop", list + "]");
-    n = parseResult(reply, v, PROP_N);
-    if (n < 7) {
-      propsAt = 0;
-      server.send(200, "application/json", reply.length() ? "{\"ok\":false,\"error\":\"refused\"}"
-                                                          : "{\"ok\":false,\"error\":\"no reply\"}");
-      return;
-    }
-    for (int i = 0; i < PROP_N; i++) props[i] = i < n ? v[i] : String("");
-    propsAt = millis() | 1;
+  int n = parseResult(reply, v, PROP_N);
+  if (n < 7) {
+    propsAt = 0;
+    return reply.length() ? "refused" : "no reply";
   }
+  for (int i = 0; i < PROP_N; i++) props[i] = i < n ? v[i] : String("");
+  propsAt = millis() | 1;
+  return nullptr;
+}
+
+// Seconds until the sleep timer turns the backlight off, 0 - no timer
+int sleepLeftS() {
+  int32_t left = (bgEffect == "sleep") ? (int32_t)(sleepEndMs - millis()) / 1000 : 0;
+  return left > 0 ? left : 0;
+}
+
+void handleState() {
+  const char *err = refreshProps(server.hasArg("fresh"));
+  if (err) {
+    server.send(200, "application/json", String("{\"ok\":false,\"error\":\"") + err + "\"}");
+    return;
+  }
+  const String *v = props;  // values the lamp did not return are empty strings
   String j = "{\"ok\":true";
   // On this lamp "power" means "on" if at least one of the two lights (main or backlight) is on.
   // The state of the main light alone is reported by "main_power"; if the lamp did not return it, use "power".
-  String mainPower = (n >= 10 && v[9].length() > 0) ? v[9] : v[0];
+  String mainPower = v[9].length() > 0 ? v[9] : v[0];
   int mainBr = v[1].toInt();
   if (mainBr > 1) mainSaved = mainBr;  // while the light is not dimmed, remember its brightness
   j += ",\"power\":\"" + mainPower + "\"";
@@ -345,16 +357,15 @@ void handleState() {
   j += ",\"bg_bright\":" + String(v[4].toInt());
   j += ",\"hue\":" + String(v[5].toInt());
   j += ",\"sat\":" + String(v[6].toInt());
-  j += ",\"bg_flow\":\"" + (n >= 8 ? v[7] : String("")) + "\"";  // "1" - an effect is running, "0" - not
-  j += ",\"rgb\":" + String(n >= 9 ? v[8].toInt() : 0);             // current backlight color, needed for "lock color"
+  j += ",\"bg_flow\":\"" + v[7] + "\"";  // "1" - an effect is running, "0" - not
+  j += ",\"rgb\":" + String(v[8].toInt());  // current backlight color, needed for "lock color"
   j += ",\"effect\":\"" + bgEffect + "\"";                          // which effect was started from this board
   j += ",\"flow_ms\":" + String(bgFlowMs);
   j += ",\"fhue\":" + String(bgFlowHue);
   j += ",\"fsat\":" + String(bgFlowSat);
   j += ",\"swing\":" + String(bgFlowSwing);
   j += ",\"main_saved\":" + String(mainSaved);
-  int32_t sleepLeft = (bgEffect == "sleep") ? (int32_t)(sleepEndMs - millis()) / 1000 : 0;  // seconds until it turns off
-  j += ",\"sleep_left\":" + String(sleepLeft > 0 ? sleepLeft : 0);
+  j += ",\"sleep_left\":" + String(sleepLeftS());  // seconds until it turns off
   j += "}";
   server.send(200, "application/json", j);
 }
@@ -793,6 +804,39 @@ void handleSet() {
               : lastSetSilent ? "{\"ok\":false,\"error\":\"no reply\"}" : "{\"ok\":false,\"error\":\"refused\"}");
 }
 
+// Applies the given parameters as if they came in /api/set (scenes by name, the panel)
+bool runSet(const std::map<String, String> &args) {
+  argOverlay = args;
+  useOverlay = true;
+  bool ok = applySet();
+  useOverlay = false;
+  argOverlay.clear();
+  return ok;
+}
+
+// ---------- For the panel (panel.cpp) ----------
+
+void lampView(LampView &v) {
+  v.known = props[0].length() > 0;
+  v.silent = lampSilentAt != 0;
+  v.mainOn = (props[9].length() ? props[9] : props[0]) == "on";  // see handleState about "power"
+  v.bright = props[1].toInt();
+  v.bgOn = props[3] == "on";
+  v.flowing = props[7] == "1";
+  v.hue = props[5].toInt();
+  v.sat = props[6].length() ? props[6].toInt() : 100;
+  v.effect = bgEffect;
+  v.sleepLeftS = sleepLeftS();
+}
+
+// After a command the board does not take the lamp's notifications until the next get_prop (see onProps),
+// so the panel writes down what the command did, and the next get_prop corrects it if needed
+void assumeProp(const char *name, const String &value) {
+  for (int i = 0; i < PROP_N; i++) {
+    if (strcmp(PROP_NAMES[i], name) == 0) props[i] = value;
+  }
+}
+
 // Extracts a number and a string from a scene record by field name
 long sceneNum(const String &obj, const char *key, long def) {
   int i = obj.indexOf(String("\"") + key + "\":");
@@ -834,26 +878,23 @@ void handleScene() {
   // The effect's properties (one-shot, color from the sliders, brightness swing) come from the FLOW_DEFS table,
   // so a new effect does not have to be added here.
   const FlowDef *def = findFlow(e);
-  argOverlay.clear();
-  argOverlay["bg_bright"] = String(br);
+  std::map<String, String> a;
+  a["bg_bright"] = String(br);
   if (e == "off" || e.length() == 0) {
-    argOverlay["bg_power"] = "on";
-    argOverlay["hue"] = String(hue);
-    argOverlay["sat"] = String(sat);
+    a["bg_power"] = "on";
+    a["hue"] = String(hue);
+    a["sat"] = String(sat);
   } else {
     bool timed = def && def->once;
-    argOverlay["bg_flow"] = (e == "rainbow") ? String("on") : e;
-    argOverlay["flow_ms"] = String(timed ? fm * 60000L : fs * 1000L);
+    a["bg_flow"] = (e == "rainbow") ? String("on") : e;
+    a["flow_ms"] = String(timed ? fm * 60000L : fs * 1000L);
     if (e == "wave" || (def && def->useColor)) {
-      argOverlay["hue"] = String(hue);
-      argOverlay["sat"] = String(sat);
+      a["hue"] = String(hue);
+      a["sat"] = String(sat);
     }
-    if (e == "rainbow" || (def && def->swing)) argOverlay["swing"] = String(w);
+    if (e == "rainbow" || (def && def->swing)) a["swing"] = String(w);
   }
-  useOverlay = true;
-  bool ok = applySet();
-  useOverlay = false;
-  argOverlay.clear();
+  bool ok = runSet(a);
   server.send(200, "application/json", String("{\"ok\":") + (ok ? "true" : "false") + ",\"scene\":\"" + jsonEscape(name) + "\"}");
 }
 
@@ -907,6 +948,7 @@ void setup() {
   Serial.println("\nstart");
 
   prefs.begin("lamp", false);  // memory for scenes
+  panelBegin();  // encoder and screen (panel.h); the screen shows "connecting" while Wi-Fi connects
   connectWifi();
   if (WiFi.status() == WL_CONNECTED) {
     Serial.print("Page: http://");
@@ -942,6 +984,7 @@ void loop() {
   server.handleClient();
   ArduinoOTA.handle();
   lampPoll();
+  panelLoop();
   busyUs += micros() - t0;
   delay(1);  // give the time to Wi-Fi; not counted as load
   if (millis() - busyWindowStart >= 10000) {
