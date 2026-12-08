@@ -6,14 +6,16 @@ The project exists because the original remote was lost. The Yeelight cloud is n
 
 ## Features
 
-- **Main light:** brightness, color temperature, on and off. Turning it off keeps the backlight lit (the page sets the backlight again right after the lamp turns both lights off).
-- **Backlight:** color, saturation, a "White" button in the Effect block and "Lock color" (stops an effect on the current color). The backlight brightness is always 100%.
-- **Effects:** Wave, Campfire, Candle, Sunset, Sunrise, Storm, Ocean, Lava, Heartbeat, Garland, Police.
-- **Color cycling:** Rainbow, Warm, Cold, Neon, Pastel, with a "Brightness swing" slider.
+- **Quick controls (top block, always visible):** two power tiles (main light and backlight), a "Turn everything off / on" button and one grid with every backlight scheme: Solid, White, color cycling (Rainbow, Warm, Cold, Neon, Pastel) and effects (Wave, Campfire, Candle, Sunset, Sunrise, Storm, Ocean, Lava, Heartbeat, Garland, Police). A scheme button turns the backlight on by itself; the lit scheme is highlighted.
+- **Main light settings (collapsed):** brightness and color temperature; the header shows the current values. Turning the main light off keeps the backlight lit (the page sets the backlight again right after the lamp turns both lights off).
+- **Backlight settings (collapsed):** "Lock color" (stops an effect on the current color), effect speed, "Brightness swing" for color cycling, color and saturation. The backlight brightness is always 100%.
 - **Sleep timer:** the backlight fades out over the chosen time (up to 120 minutes on the page, up to 240 through the API).
 - **Scenes:** up to 8 saved backlight settings, stored in the board's memory and kept across reboots.
 - **System block:** firmware version and build date, chip, memory, server load, temperature, Wi-Fi, IP, board reboot. The version is also shown next to the page title.
 - **Terminal API block:** ready-made `curl` commands with a copy button.
+- **Home-screen app:** "Add to Home Screen" on a phone gives the remote its own icon and opens it without the browser bar.
+- **Firmware update over Wi-Fi:** from the System block (pick `firmware.bin`) or from PlatformIO (`pio run -e ota -t upload`).
+- **Protection:** other web sites cannot switch the lamp through your browser; an optional password (`API_TOKEN`) for the page and the API.
 
 The effects run on the lamp itself; the board only starts them. At any moment the whole backlight shows one color: the lamp cannot show different colors along its length.
 
@@ -35,10 +37,11 @@ The effects run on the lamp itself; the board only starts them. At any moment th
    #define LAMP_PORT     55443            // the lamp's control port
    #define WIFI_SSID     "your-network"
    #define WIFI_PASS     "your-password"
-   #define WIFI_HOSTNAME "lamp-remote"    // how the board appears in the router's list
+   #define WIFI_HOSTNAME "lamp-remote"    // how the board appears in the router's list and as <name>.local
+   #define API_TOKEN     ""               // optional password for the page and the API, empty - none
    ```
 
-2. `platformio.ini` must have: the board `esp32-c6-devkitc-1`, the flags `-DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1`, monitor speed 115200 and upload speed 460800.
+2. `platformio.ini` must have: the board `esp32-c6-devkitc-1`, the flags `-DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1`, monitor speed 115200 and upload speed 460800, 4 MB flash and the `min_spiffs.csv` partition table (two 1.9 MB firmware slots for updates over Wi-Fi).
 
 3. Build and flash:
 
@@ -48,13 +51,29 @@ The effects run on the lamp itself; the board only starts them. At any moment th
    pio device monitor           # serial monitor
    ```
 
-4. The monitor prints the board's address: `Page: http://<address>`. Open it in a browser. The page itself is in English.
+4. The monitor prints the board's address: `Page: http://<address>`. Open it in a browser (or `http://<WIFI_HOSTNAME>.local`). The page itself is in English.
+
+The first flash after the partition table changed (firmware 1.3.0) must go over USB. The scenes are kept: their memory area did not move.
+
+### Updates over Wi-Fi
+
+After that, USB is not needed:
+
+- **From the page:** System block, "Firmware update": pick `.pio/build/esp32-c6-zero/firmware.bin` (or `firmware.bin` from the GitHub Actions artifact) and press Install. Not `firmware.factory.bin`: that is a full flash image for USB.
+- **From PlatformIO:** `pio run -e ota -t upload`. It looks for the board as `lamp.local`; if that does not resolve, add `--upload-port <address>`. With a password: `LAMP_TOKEN=<token> pio run -e ota -t upload`.
+- **From a terminal:** `curl -F "firmware=@.pio/build/esp32-c6-zero/firmware.bin" <address>/api/update` (plus `-H "X-Token: <token>"` with a password).
+
+A file that arrives broken or cut off is not switched to: the board keeps running the old firmware. The System block shows which slot is running (`app0` / `app1`): it changes after every update.
+
+### Home-screen app
+
+Open the page on the phone and choose "Add to Home Screen" (Safari: the Share button; Chrome: the ⋮ menu). On iPhone the remote then opens full-screen like an app. On Android over plain `http://` Chrome adds a shortcut with the icon that opens in a browser tab: a full install needs HTTPS, which the board does not have.
 
 The Wi-Fi power is limited to 8.5 dBm: on this board the radio does not work at full power.
 
 ## Using it from a terminal
 
-There is no password: anyone on your network can control the lamp. Below, `<address>` is the board's address.
+Below, `<address>` is the board's address. If `API_TOKEN` is set, add `-H "X-Token: <token>"` (or `&token=<token>`) to every command; the Terminal API block on the page adds it for you.
 
 ```
 curl <address>/api/state                                          # lamp state
@@ -96,6 +115,13 @@ Parameters can be combined with `&`.
 | `GET`, `POST /api/scenes` | read or write the whole list of scenes |
 | `GET /api/system` | board information, including the firmware version and build date |
 | `POST /api/reboot` | reboot the board |
+| `POST /api/update` | install new firmware (multipart, field `firmware`), the board reboots afterwards |
+| `GET /manifest.webmanifest`, `/icon-192.png`, `/icon-512.png` | the home-screen app (no password needed) |
+
+### Access
+
+- **Other sites:** a request from a browser (its User-Agent starts with `Mozilla/`) must carry the `X-Lamp` header, otherwise the board replies 403. The page sends it. A web page from another site cannot add this header, so it cannot switch the lamp through your browser (for example with `<img src="http://<address>/api/set?power=off">`). curl and scripts are not affected. Opening an `/api/...` link in the browser address bar is refused too.
+- **Password:** if `API_TOKEN` is set, every `/api/*` request must carry it in the `X-Token` header or as `token=`; otherwise the board replies 401. The page asks for it once and keeps it in the browser. The same password protects `pio run -e ota -t upload`. Without a password anyone on your network can control the lamp and install firmware.
 
 ## Lamp quirks
 
@@ -124,6 +150,8 @@ The board tests use a fake lamp, `tests/fake_lamp.py`: the test sends requests t
    BOARD_URL=http://<board address> pytest -v tests
    ```
 
+   If `API_TOKEN` is set, add `BOARD_TOKEN=<token>`.
+
    If the lamp port is not 55443, add `LAMP_PORT=<port>`.
 
 The scene tests temporarily overwrite the scenes on the board and restore the previous ones at the end. After the tests put the real lamp address back into `config.h`.
@@ -145,7 +173,10 @@ The workflow `.github/workflows/ci.yml` runs on every push and pull request:
 ├── src/
 │   ├── main.cpp               firmware: lamp connection, API, effects, scenes
 │   ├── index_html.h           the web page as one string (HTML, CSS, JS)
+│   ├── icons.h                the app icons (generated by tools/make_icons.py)
 │   └── config.h               your Wi-Fi and lamp settings (not committed)
+├── tools/
+│   └── make_icons.py          draws the icons and writes src/icons.h (needs Pillow)
 └── tests/
     ├── fake_lamp.py           the fake lamp
     ├── test_api.py            board tests
@@ -164,7 +195,7 @@ The version is the `FW_VERSION` define at the top of `src/main.cpp` (format `x.y
 
 ## Known limitations
 
-- There is no password on the page or the API.
+- The board speaks plain HTTP: the password travels over your Wi-Fi unencrypted.
 - After the board reboots, a running effect is shown on the page as "Rainbow": the lamp does not say which effect is running.
 - Sunset turns the backlight off at the end, sunrise stays on the last color. The sleep timer fades in the color set on the sliders.
 - Not verified on a real lamp: long effect chains (campfire, storm, garland, police, lava, ocean), long sunset and sunrise durations (up to 30 minutes), the sleep timer up to 120 minutes, the `/api/scene` reply, and the `bg_flowing`, `bg_rgb` and `main_power` properties in `get_prop`. If the lamp replies with anything other than "ok", send the lines from the serial monitor: the command (`->`) and the reply (`<-`). Every line carries the board's uptime in milliseconds, and the command line also shows how long it waited for its turn (`waited`), so you can see where the time goes.

@@ -4,8 +4,17 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Lamp</title>
+<!-- Home-screen app: name, icon, full-screen mode on iPhone and Android -->
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#0d0f24">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Lamp">
 <style>
   /* The page light comes from the lamp itself: --glow is the color the backlight is showing now */
   @property --glow { syntax:'<color>'; inherits:true; initial-value:#6b7cff; }
@@ -16,7 +25,9 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
   @media (prefers-reduced-motion: reduce) { :root { transition:none; } }
   * { box-sizing: border-box; }
   html { background:var(--bg); }
-  body { margin:0; padding:18px 16px 44px; min-height:100vh; color:var(--text);
+  body { margin:0; min-height:100vh;
+         padding:max(18px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+                 max(44px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); color:var(--text);
          font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg);
          background:radial-gradient(80% 52% at 50% -8%, color-mix(in srgb, var(--glow) 46%, transparent), transparent 72%) no-repeat fixed, var(--bg); }
   main { max-width:480px; margin:0 auto; }
@@ -26,9 +37,10 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
   #status { font-size:13px; color:var(--dim); margin-bottom:16px; }
   #status.bad { color:#ff7a8a; }
 
-  details.card { background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.03));
-                 border:1px solid var(--line); border-radius:18px; padding:16px 18px; margin-bottom:16px;
-                 box-shadow:0 18px 40px -28px var(--tone, var(--glow)); }
+  .card { background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.03));
+          border:1px solid var(--line); border-radius:18px; padding:16px 18px; margin-bottom:16px;
+          box-shadow:0 18px 40px -28px var(--tone, var(--glow)); }
+  .hint { flex:1; text-align:right; font-size:13px; font-weight:400; color:var(--dim); }
   details.card > summary { display:flex; align-items:center; gap:10px; font-size:17px; font-weight:700;
                            cursor:pointer; list-style:none; user-select:none; }
   details.card > summary::-webkit-details-marker { display:none; }
@@ -56,9 +68,16 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
   #swing     { --track:linear-gradient(90deg,#2a2f5c,#ff6bd6); }
   #sleep_m   { --track:linear-gradient(90deg,#ffb347,#3a2a6b); }
 
-  .pwr { width:100%; margin:4px 0 10px; padding:14px; border:1px solid var(--line); border-radius:14px;
-         background:var(--field); color:var(--dim); font:inherit; font-weight:700; cursor:pointer;
+  /* Power tiles: name on top, state below */
+  .pw { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .pwr { display:flex; flex-direction:column; align-items:flex-start; gap:2px; min-height:74px; padding:14px 16px;
+         text-align:left; border:1px solid var(--line); border-radius:14px;
+         background:var(--field); color:var(--dim); font:inherit; cursor:pointer;
          transition:box-shadow .2s, background .2s; }
+  .pwr b { font-size:16px; font-weight:700; }
+  .pwr small { font-size:13px; opacity:.85; }
+  #all_power { width:100%; min-height:0; margin-top:10px; padding:10px; flex-direction:row; justify-content:center;
+               font-size:14px; font-weight:600; }
   .pwr.on { background:linear-gradient(135deg,#ffd35c,#ff8a2a); border-color:transparent; color:#2a1400; box-shadow:0 0 26px -4px #ff9d2e; }
   #bg_power.on { background:linear-gradient(135deg, color-mix(in srgb, var(--glow) 70%, #fff), var(--glow));
                  color:#0b0c1e; box-shadow:0 0 28px -4px var(--glow); }
@@ -70,13 +89,16 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
                 border:1px solid var(--line); border-radius:12px; background:var(--field); color:var(--text);
                 font:inherit; font-size:14px; cursor:pointer; transition:box-shadow .2s, border-color .2s; }
   .seg button:active { background:rgba(255,255,255,.2); }
+  /* All color schemes in one even grid */
+  .seg.grid { display:grid; grid-template-columns:repeat(3,1fr); margin-top:16px; }
   /* The colored strip at the bottom of a button plays like the effect itself; for the active effect it fills the whole button */
   .seg button[data-v]::after { content:''; position:absolute; z-index:-1; left:0; right:0; bottom:0; height:4px;
         background-image:var(--sw); background-size:250% 100%; background-repeat:no-repeat;
         animation:drift 8s ease-in-out infinite alternate; }
-  .seg button[data-v="off"]::after { content:none; }
+  .seg button[data-v="off"]::after { animation:none; background-size:100% 100%; }
   #white::after { content:''; position:absolute; z-index:-1; left:0; right:0; bottom:0; height:4px;
         background:linear-gradient(90deg,#fff,#d8ecff,#fff); }
+  #white.on::after { top:0; height:auto; opacity:.5; }
   .seg button[data-v="rainbow"]::after { animation-duration:7s; }
   .seg button[data-v="ocean"]::after { animation-duration:10s; }
   .seg button[data-v="fire"]::after { animation:drift 1.6s ease-in-out infinite alternate, flicker-fire .9s linear infinite; }
@@ -92,7 +114,6 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
   .seg button.on { background:rgba(8,9,28,.72); color:#fff; font-weight:700; border-color:rgba(255,255,255,.8);
                    text-shadow:0 1px 3px rgba(0,0,0,.7); box-shadow:0 0 20px -2px var(--glow); }
   .seg button.on[data-v]::after { top:0; height:auto; opacity:.62; }
-  .seg button[data-v="off"].on { background:#2f3580; box-shadow:none; }
   @keyframes drift { from { background-position:0% 0; } to { background-position:100% 0; } }
   @keyframes drift-rev { from { background-position:100% 0; } to { background-position:0% 0; } }
   @keyframes flicker-fire { 0%,100% { filter:brightness(1); } 12% { filter:brightness(1.45); } 25% { filter:brightness(.7); }
@@ -123,6 +144,13 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
             background:rgba(255,77,109,.14); color:#ffb4c0; font:inherit; cursor:pointer; }
   #reboot:active { background:#ff4d6d; color:#000; }
   #sys_note { font-size:12px; color:var(--dim); margin-top:8px; }
+  #fw_box { margin-top:16px; padding-top:14px; border-top:1px solid var(--line); }
+  #fw_row { display:flex; gap:8px; align-items:center; margin-top:8px; }
+  #fw_file { flex:1; min-width:0; font:inherit; font-size:13px; color:var(--dim); }
+  #fw_go { padding:9px 16px; border:1px solid var(--line); border-radius:10px; background:var(--field);
+           color:var(--text); font:inherit; font-weight:600; cursor:pointer; }
+  #fw_go:disabled { opacity:.45; cursor:default; }
+  #fw_note { font-size:13px; color:var(--dim); margin-top:6px; min-height:1em; }
 
   .ex { margin:12px 0; }
   .ex .t { font-size:13px; color:var(--dim); margin-bottom:5px; }
@@ -150,6 +178,13 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
                 background:var(--field); color:var(--text); font:inherit; }
   #scene_save { padding:10px 16px; border:1px solid var(--line); border-radius:12px; background:var(--field);
                 color:var(--text); font:inherit; font-weight:600; cursor:pointer; }
+  #sec_token { --tone:#ff7a8a; }
+  #sec_token p { margin:0 0 10px; font-size:14px; color:var(--dim); }
+  #token_row { display:flex; gap:8px; }
+  #token_in { flex:1; min-width:0; padding:10px 12px; border:1px solid var(--line); border-radius:12px;
+              background:var(--field); color:var(--text); font:inherit; }
+  #token_save { padding:10px 16px; border:1px solid var(--line); border-radius:12px; background:var(--field);
+                color:var(--text); font:inherit; font-weight:600; cursor:pointer; }
   #scene_save:active { background:linear-gradient(135deg,#ffd35c,#ff8a2a); color:#2a1400; }
 </style>
 </head>
@@ -159,28 +194,39 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
   <div id="strip"></div>
   <div id="status">reading the lamp state…</div>
 
-  <details class="card" id="sec_main" style="--tone:#ffd166" open>
-    <summary>Main light</summary>
-    <button type="button" id="power" class="pwr" data-on="0" disabled>Main light…</button>
+  <!-- Shown only when the board answers 401: API_TOKEN is set in the firmware -->
+  <section class="card" id="sec_token" hidden>
+    <p id="token_note">The board is protected with a password (API_TOKEN in config.h).</p>
+    <form id="token_row">
+      <input type="password" id="token_in" placeholder="Password" autocomplete="current-password">
+      <button type="submit" id="token_save">Save</button>
+    </form>
+  </section>
+
+  <!-- The everyday controls: both lights and every color scheme in one block -->
+  <section class="card" id="sec_quick">
+    <div class="pw">
+      <button type="button" id="power" class="pwr" data-on="0" disabled><b>Main light</b><small>…</small></button>
+      <button type="button" id="bg_power" class="pwr" data-on="0" disabled><b>Backlight</b><small>…</small></button>
+    </div>
+    <button type="button" id="all_power" class="pwr" disabled>…</button>
+    <!-- Solid and White are here; the color-cycling and effect buttons are added from the EFFECTS table in the script -->
+    <div class="seg grid" id="bg_effect">
+      <button type="button" data-v="off" class="on">Solid</button>
+      <button type="button" id="white">White</button>
+    </div>
+  </section>
+
+  <details class="card" id="sec_main_cfg" style="--tone:#ffd166">
+    <summary>Main light settings<span class="hint" id="main_hint"></span></summary>
     <div class="row"><span>Brightness</span><b id="bright_v"></b></div>
     <input type="range" id="bright" min="1" max="100" autocomplete="off">
     <div class="row"><span>Color temperature</span><b id="ct_v"></b></div>
     <input type="range" id="ct" min="2700" max="6500" step="100" autocomplete="off">
   </details>
 
-  <details class="card" id="sec_bg" style="--tone:var(--glow)" open>
-    <summary>Backlight</summary>
-    <button type="button" id="bg_power" class="pwr" data-on="0" disabled>Backlight…</button>
-    <div class="row"><span>Effect</span></div>
-    <div id="bg_effect">
-    <!-- The effect and color-cycling buttons are built from the EFFECTS table in the script -->
-    <div class="seg" id="seg_fx">
-      <button type="button" data-v="off" class="on">None</button>
-      <button type="button" id="white">White</button>
-    </div>
-    <div class="row"><span>Color cycling</span></div>
-    <div class="seg" id="seg_pal"></div>
-    </div>
+  <details class="card" id="sec_bg_cfg" style="--tone:var(--glow)">
+    <summary>Backlight settings<span class="hint" id="bg_hint"></span></summary>
     <div class="seg"><button type="button" id="bg_lock">Lock color</button></div>
     <div class="row"><span id="flow_name">Step time</span><b id="flow_s_v"></b></div>
     <input type="range" id="flow_s" min="1" max="20" value="3" autocomplete="off">
@@ -221,7 +267,7 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
     <div class="params" id="api_params"></div>
   </details>
 
-  <details class="card" id="sec_sys" style="--tone:#3de0c8" open>
+  <details class="card" id="sec_sys" style="--tone:#3de0c8">
     <summary>System</summary>
     <div class="kv"><span>Firmware version</span><span id="sys_version">—</span></div>
     <div class="kv"><span>Board</span><span id="sys_chip">—</span></div>
@@ -239,6 +285,15 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
     <div class="kv"><span>MAC address</span><span id="sys_mac">—</span></div>
     <button id="reboot" type="button">Reboot the board</button>
     <div id="sys_note"></div>
+    <div id="fw_box">
+      <div class="kv"><span>Firmware update</span><span id="sys_slot">—</span></div>
+      <div id="fw_row">
+        <input type="file" id="fw_file" accept=".bin">
+        <button type="button" id="fw_go" disabled>Install</button>
+      </div>
+      <div class="bar"><i id="fw_bar"></i></div>
+      <div id="fw_note">.pio/build/esp32-c6-zero/firmware.bin or the "firmware" artifact from GitHub Actions</div>
+    </div>
   </details>
 </main>
 
@@ -251,7 +306,7 @@ const suffix = { bright:'%', ct:' K', hue:'°', sat:'%', flow_s:' s', swing:'%',
 // All backlight effects in one table; the row order is the button order.
 // A new effect: a row here + a row in FLOW_DEFS in main.cpp (the animation of the button strip can be added in CSS).
 //   board - the name sent to the board (for the rainbow it is "on"); label - button text;
-//   group - 'fx' (the "Effect" block) or 'pal' (the "Color cycling" block);
+//   group - 'pal' (color cycling, shown first in the grid) or 'fx' (effects, shown after them);
 //   kind  - 'color': the color comes from the sliders; 'timed': runs once over the given time (minutes);
 //           'palette': "Brightness swing" works; no kind - a plain effect;
 //   sw - a sample strip with the effect's colors; glow - the page glow color;
@@ -307,14 +362,19 @@ for (const [key, e] of Object.entries(EFFECTS)) {
   if (e.kind === 'color') COLOR_EFFECTS.push(key);
   if (e.kind === 'palette') PALETTE_EFFECTS.push(key);
   if (e.kind === 'timed') TIMED_EFFECTS.push(key);
-  // The effect button with a colored strip: you can see which colors it gives
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.dataset.v = key;
-  b.textContent = e.label;
-  const g = e.btn || e.sw;
-  if (g) b.style.setProperty('--sw', g);
-  $(e.group === 'pal' ? 'seg_pal' : 'seg_fx').append(b);
+}
+// The scheme buttons with a colored strip: you can see which colors each gives. Color cycling first, then the effects
+for (const group of ['pal', 'fx']) {
+  for (const [key, e] of Object.entries(EFFECTS)) {
+    if (e.group !== group) continue;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.v = key;
+    b.textContent = e.label;
+    const g = e.btn || e.sw;
+    if (g) b.style.setProperty('--sw', g);
+    $('bg_effect').append(b);
+  }
 }
 
 let flowSec = 3;    // time of one step, seconds (for plain effects)
@@ -334,15 +394,18 @@ function setOn(id, on) {
   const b = $(id);
   b.dataset.on = on ? '1' : '0';
   b.classList.toggle('on', on);
-  b.textContent = on ? 'Backlight: on' : 'Backlight: off';
+  b.setAttribute('aria-pressed', on);
+  b.querySelector('small').textContent = on ? 'on' : 'off';
   updateGlow();
+  paintSchemes();
+  updateAll();
 }
 
 // The main light has three states: on - lit, dim - lit at the minimum brightness (the slider is at 1%),
 // off - turned off. The button toggles between lit (on or dim) and off.
 let mainMode = 'off';
 let mainSaved = 70;  // brightness before turning off
-const MAIN_LABELS = { on: 'Main light: on', dim: 'Main light: dimmed', off: 'Main light: off' };
+const MAIN_LABELS = { on: 'on', dim: 'dimmed', off: 'off' };
 
 function setMain(mode) {
   mainMode = mode;
@@ -350,7 +413,20 @@ function setMain(mode) {
   b.dataset.on = mode === 'on' ? '1' : '0';
   b.classList.toggle('on', mode === 'on');
   b.classList.toggle('dim', mode === 'dim');
-  b.textContent = MAIN_LABELS[mode];
+  b.setAttribute('aria-pressed', mode !== 'off');
+  paintMain();
+  updateAll();
+}
+function paintMain() {
+  $('power').querySelector('small').textContent =
+    MAIN_LABELS[mainMode] + (mainMode === 'off' ? '' : ' · ' + $('bright').value + '%');
+}
+
+// "Everything" button: turns both lights off if at least one is lit, otherwise turns both on
+function anyLit() { return mainMode !== 'off' || isOn('bg_power'); }
+function updateAll() {
+  const b = $('all_power');
+  if (b) b.textContent = anyLit() ? 'Turn everything off' : 'Turn everything on';
 }
 
 // ---------- Collapsible blocks ----------
@@ -371,18 +447,37 @@ document.querySelectorAll('details.card').forEach(d => {
 // ---------- Lamp ----------
 
 function setStatus(ok) {
+  if (tokenNeeded) return;  // "password needed" stays until the password is entered
   const s = $('status');
   s.textContent = ok ? 'lamp connected' : 'lamp not responding';
   s.className = ok ? '' : 'bad';
 }
 
-function effect() {  // off or the name of an effect
-  const b = document.querySelector('#bg_effect button.on');
-  return b ? b.dataset.v : 'off';
-}
+let curEffect = 'off';  // off (a solid color) or the name of an effect
+function effect() { return curEffect; }
 function setEffect(v) {
-  document.querySelectorAll('#bg_effect button[data-v]').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+  curEffect = v;
+  paintSchemes();
   applyFlowSlider();
+}
+
+// Highlights the scheme that is lit now. A backlight that is off highlights nothing.
+// Without an effect: "White" at saturation 0, otherwise "Solid".
+function paintSchemes() {
+  const lit = isOn('bg_power');
+  const white = curEffect === 'off' && +$('sat').value === 0;
+  $('bg_effect').querySelectorAll('button').forEach(b => {
+    const on = lit && (b.id === 'white' ? white : b.dataset.v === curEffect && !(curEffect === 'off' && white));
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on);
+  });
+}
+
+// A solid color from the sliders. If the backlight is lit, one command leaves any effect straight into the color;
+// if it is off, it is turned on in this color
+function solidParams(wasOn) {
+  const p = { hue: $('hue').value, sat: $('sat').value, bg_bright: BG_BRIGHT };
+  return Object.assign(wasOn ? { bg_flow: 'off' } : { bg_power: 'on' }, p);
 }
 function flowOn() { return effect() !== 'off'; }
 function usesColor() { return COLOR_EFFECTS.includes(effect()); }
@@ -415,7 +510,11 @@ function updateSwatch() {
   $('swatch').style.background = SWATCHES[e]
     || (COLOR_EFFECTS.includes(e) ? 'linear-gradient(90deg,#000,' + col + ',#000)' : col);
   document.documentElement.style.setProperty('--hue-solid', hsvCss(+$('hue').value, 100));
+  // The "Solid" button shows the color from the sliders (or the last color, if saturation is 0)
+  const solid = +$('sat').value ? col : hsvCss(+$('hue').value, 100);
+  document.querySelector('#bg_effect [data-v="off"]').style.setProperty('--sw', 'linear-gradient(90deg,' + solid + ',' + solid + ')');
   updateGlow();
+  paintSchemes();
   renderApiNow();
 }
 
@@ -445,7 +544,20 @@ function updateGlow() {
 function updateLabel(id) {
   $(id + '_v').textContent = $(id).value + suffix[id];
   if (id === 'hue' || id === 'sat') updateSwatch();
+  if (id === 'bright' || id === 'ct') {
+    $('main_hint').textContent = $('bright').value + '% · ' + $('ct').value + ' K';
+    paintMain();
+  }
+  if (id === 'flow_s' || id === 'sleep_m') updateBgHint();
   renderApiNow();
+}
+
+// The collapsed "Backlight settings" header shows the effect speed and the sleep timer
+function updateBgHint() {
+  const parts = [];
+  if (flowOn()) parts.push($('flow_s').value + suffix.flow_s);
+  if (sleepEnd) parts.push('timer ' + Math.max(1, Math.ceil((sleepEnd - Date.now()) / 60000)) + ' min');
+  $('bg_hint').textContent = parts.join(' · ');
 }
 
 // The reverse conversion: a 0xRRGGBB number from the lamp to hue and saturation for the sliders
@@ -507,14 +619,53 @@ function schedule() {
   timer = setTimeout(() => { timer = null; flush(); }, wait);
 }
 
-// fetch with a time limit: without it a hung request blocks the command queue forever
-function fetchJson(url, ms) {
+// Every request to the board goes through apiFetch. X-Lamp tells the board the request comes from this page:
+// the board refuses browser requests without it, so other sites cannot switch the lamp.
+// X-Token is the password, if the firmware has one (API_TOKEN); it is kept in this browser.
+let token = '';
+try { token = localStorage.getItem('lamp_token') || ''; } catch (e) {}
+let tokenNeeded = false;
+
+function apiFetch(url, opts, ms) {
+  opts = Object.assign({}, opts);
+  opts.headers = Object.assign({ 'X-Lamp': '1' }, token ? { 'X-Token': token } : {}, opts.headers);
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), ms);
-  return fetch(url, { signal: ctrl.signal })
-    .then(r => r.json())
+  const t = setTimeout(() => ctrl.abort(), ms || 15000);
+  opts.signal = ctrl.signal;
+  return fetch(url, opts)
+    .then(r => {
+      if (r.status === 401) { askToken(); throw new Error('token'); }
+      return r.json();
+    })
     .finally(() => clearTimeout(t));
 }
+
+// fetch with a time limit: without it a hung request blocks the command queue forever
+function fetchJson(url, ms) { return apiFetch(url, {}, ms); }
+
+function askToken() {
+  if (tokenNeeded) return;
+  tokenNeeded = true;
+  $('token_note').textContent = token ? 'The saved password was not accepted, enter it again.'
+                                      : 'The board is protected with a password (API_TOKEN in config.h).';
+  $('sec_token').hidden = false;
+  $('status').textContent = 'password needed';
+  $('status').className = 'bad';
+  $('token_in').focus();
+}
+
+$('token_row').addEventListener('submit', e => {
+  e.preventDefault();
+  token = $('token_in').value.trim();
+  try { localStorage.setItem('lamp_token', token); } catch (err) {}
+  $('token_in').value = '';
+  $('sec_token').hidden = true;
+  tokenNeeded = false;
+  renderApi();
+  loadVersion();
+  loadScenes();
+  refresh(true);
+});
 
 function flush() {
   if (!Object.keys(queued).length) return;
@@ -548,14 +699,20 @@ function flush() {
   });
 });
 
-// Effect buttons: a press starts the effect at once or stops it
+// Scheme buttons: a press turns the backlight on (if it was off) and starts the scheme at once.
+// "Solid" leaves any effect straight into the color from the sliders.
 $('bg_effect').addEventListener('click', e => {
   const b = e.target.closest('button[data-v]');
-  if (!b || b.dataset.v === effect()) return;
+  if (!b || b.classList.contains('on')) return;  // already lit: nothing to do
+  const wasOn = isOn('bg_power');
   setEffect(b.dataset.v);
+  if (!flowOn() && +$('sat').value === 0) {  // from "White" back to the color
+    $('sat').value = 100;
+    updateLabel('sat');
+  }
+  setOn('bg_power', true);
   updateSwatch();
-  if (flowOn()) setOn('bg_power', true);  // an effect turns the backlight on by itself
-  queue(flowOn() ? flowParams() : { bg_flow: 'off' }, true);
+  queue(flowOn() ? flowParams() : solidParams(wasOn), true);
 });
 
 $('swing').addEventListener('input', () => {
@@ -603,11 +760,14 @@ function leaveRainbow() {
   });
 });
 
+// White: a solid white backlight; wave and heartbeat just turn white
 $('white').addEventListener('click', () => {
-  const stop = leaveRainbow();
+  const wasOn = isOn('bg_power');
+  if (!usesColor()) setEffect('off');
   $('sat').value = 0;
   updateLabel('sat');
-  queue(usesColor() ? flowParams() : Object.assign({ hue: $('hue').value, sat: 0 }, stop), true);
+  setOn('bg_power', true);
+  queue(flowOn() ? flowParams() : solidParams(wasOn), true);
 });
 
 // The lamp has no command to turn off only the main light: it turns both lights off at once.
@@ -658,6 +818,31 @@ $('bg_power').addEventListener('click', () => {
   }
 });
 
+// Both lights with one press. Off: one command turns both off.
+// On: the lamp turns both on, the main light gets its previous brightness, the backlight the color from the sliders
+$('all_power').addEventListener('click', () => {
+  syncAfterSend = 'state';
+  if (anyLit()) {
+    const cur = +$('bright').value;
+    if (cur > 1) mainSaved = cur;
+    setMain('off');
+    setEffect('off');
+    setOn('bg_power', false);
+    updateSwatch();
+    sleepEnd = 0;  // turning everything off also stops the sleep timer on the lamp
+    queue({ power: 'off' }, true);
+  } else {
+    $('bright').value = mainSaved;
+    updateLabel('bright');
+    setMain('on');
+    setOn('bg_power', true);
+    updateSwatch();
+    // bg_check=0: after power=on the backlight is already lit, the check would only spend a command
+    queue({ power: 'on', main: 'restore', bg_power: 'on', bg_check: 0,
+            hue: $('hue').value, sat: $('sat').value, bg_bright: BG_BRIGHT }, true);
+  }
+});
+
 // ---------- Lamp state ----------
 
 let refreshing = false;
@@ -680,6 +865,7 @@ function refresh(force, applyColor) {
         stateLoaded = true;
         $('power').disabled = false;
         $('bg_power').disabled = false;
+        $('all_power').disabled = false;
       }
       // The lamp tells whether an effect is running; which one is remembered by the board. If the board rebooted, we assume color cycling
       let flowing = false;
@@ -752,6 +938,7 @@ const API_EXAMPLES = [
   ['Start a scene by name', b => `curl -G "${b}/api/scene" --data-urlencode "name=Evening"`],
   ['Board information', b => `curl ${b}/api/system`],
   ['Reboot the board', b => `curl -X POST ${b}/api/reboot`],
+  ['Install new firmware', b => `curl -F "firmware=@.pio/build/esp32-c6-zero/firmware.bin" ${b}/api/update`],
 ];
 
 // The effect names in the help text come from the EFFECTS table
@@ -767,8 +954,12 @@ const API_PARAMS = [
   ['flow_ms', 'time of one step in milliseconds; for ' + boardNames(TIMED_EFFECTS) + ' the total duration'],
   ['swing=0..90', 'brightness swing of color cycling (' + boardNames(PALETTE_EFFECTS) + ')'],
   ['hue, sat together with bg_flow', 'the color for ' + boardNames(COLOR_EFFECTS)],
+  ['X-Token header or token=', 'the password, if API_TOKEN is set in the firmware'],
   ['bg_sleep=1..240', 'sleep timer: the backlight fades out over this many minutes; the color and brightness come from hue, sat, bg_bright'],
 ];
+
+// With a password every curl command carries it in the X-Token header
+function withToken(cmd) { return token ? cmd.replace(/^curl /, 'curl -H "X-Token: ' + token + '" ') : cmd; }
 
 // Copying: on a page over http (not https) navigator.clipboard is unavailable, so there is a fallback
 function copyText(text, btn) {
@@ -797,7 +988,7 @@ function renderApi() {
   const list = $('api_list');
   list.textContent = '';
   API_EXAMPLES.forEach(([title, make]) => {
-    const cmd = make(base);
+    const cmd = withToken(make(base));
     const wrap = document.createElement('div');
     wrap.className = 'ex';
     const t = document.createElement('div');
@@ -835,7 +1026,7 @@ function renderApiNow() {
   const q = flowOn()
     ? new URLSearchParams(flowParams())
     : new URLSearchParams({ bg_power: 'on', hue: $('hue').value, sat: $('sat').value, bg_bright: BG_BRIGHT });
-  $('api_now').textContent = 'curl "' + location.origin + '/api/set?' + q.toString() + '"';
+  $('api_now').textContent = withToken('curl "') + location.origin + '/api/set?' + q.toString() + '"';
 }
 
 $('api_now_copy').addEventListener('click', () => copyText($('api_now').textContent, $('api_now_copy')));
@@ -903,6 +1094,7 @@ function loadSystem() {
       $('sys_wifi').textContent = j.ssid + ', ' + j.rssi + ' dBm (' + wifiQuality(j.rssi) + ')';
       $('sys_ip').textContent = j.ip;
       $('sys_mac').textContent = j.mac;
+      if (j.slot) $('sys_slot').textContent = 'running from ' + j.slot;
       $('sys_note').textContent = '';
     })
     .catch(() => { $('sys_note').textContent = 'the board did not respond, trying again'; })
@@ -911,9 +1103,53 @@ function loadSystem() {
 
 $('reboot').addEventListener('click', () => {
   if (!confirm('Reboot the board? The page will be unavailable for about 10 seconds.')) return;
-  fetch('/api/reboot', { method: 'POST' }).catch(() => {});
+  apiFetch('/api/reboot', { method: 'POST' }).catch(() => {});
   $('sys_note').textContent = 'the board is rebooting…';
   setTimeout(() => location.reload(), 10000);
+});
+
+// ---------- Firmware update ----------
+// The file goes to the board in one request; XMLHttpRequest instead of fetch because it reports the upload progress
+
+$('fw_file').addEventListener('change', () => {
+  const f = $('fw_file').files[0];
+  $('fw_go').disabled = !f;
+  setBar('fw_bar', 0);
+  // firmware.factory.bin is the whole flash with the bootloader: it is for USB flashing only
+  $('fw_note').textContent = !f ? '' : /factory|merged|bootloader|partitions/i.test(f.name)
+    ? 'this looks like a full flash image, pick firmware.bin' : f.name + ', ' + kb(f.size);
+});
+
+$('fw_go').addEventListener('click', () => {
+  const f = $('fw_file').files[0];
+  if (!f || !confirm('Install ' + f.name + '? The board reboots afterwards, the page is back in about 15 seconds.')) return;
+  $('fw_go').disabled = true;
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/update');
+  xhr.setRequestHeader('X-Lamp', '1');
+  if (token) xhr.setRequestHeader('X-Token', token);
+  xhr.upload.onprogress = e => {
+    if (!e.lengthComputable) return;
+    const pct = e.loaded / e.total * 100;
+    setBar('fw_bar', pct);
+    $('fw_note').textContent = 'uploading… ' + Math.round(pct) + '%';
+  };
+  xhr.onload = () => {
+    let j = {};
+    try { j = JSON.parse(xhr.responseText); } catch (e) {}
+    if (xhr.status === 200 && j.ok) {
+      $('fw_note').textContent = 'installed, the board is rebooting…';
+      setTimeout(() => location.reload(), 15000);
+      return;
+    }
+    if (xhr.status === 401) askToken();
+    $('fw_note').textContent = 'not installed: ' + (j.error || 'HTTP ' + xhr.status) + '. The old firmware keeps running';
+    $('fw_go').disabled = false;
+  };
+  xhr.onerror = () => { $('fw_note').textContent = 'the board did not answer, the old firmware keeps running'; $('fw_go').disabled = false; };
+  const form = new FormData();
+  form.append('firmware', f, f.name);
+  xhr.send(form);
 });
 
 // ---------- Sleep timer ----------
@@ -921,6 +1157,7 @@ $('reboot').addEventListener('click', () => {
 let sleepEnd = 0;  // when the backlight goes out (by the page clock), 0 - no timer is running
 
 function renderSleep() {
+  updateBgHint();
   const left = sleepEnd ? Math.round((sleepEnd - Date.now()) / 1000) : 0;
   if (left <= 0) {
     if (sleepEnd) {  // time is up: in a couple of seconds check the switches against the lamp
@@ -994,8 +1231,7 @@ function renderScenes() {
 }
 
 function saveScenes() {
-  return fetch('/api/scenes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scenes) })
-    .then(r => r.json())
+  return apiFetch('/api/scenes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scenes) })
     .then(j => { if (!j.ok) throw new Error('save'); })
     .catch(() => sceneNote('could not save the scenes on the board'));
 }
@@ -1042,6 +1278,8 @@ renderApiNow();
 refresh();
 setInterval(() => { if (!stateLoaded) refresh(); }, 3000);  // until the lamp has replied, keep trying
 setInterval(refresh, 15000);
+// The app was brought back from the background (or the tab shown again): the lamp may have changed meanwhile
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(true); });
 setTimeout(loadSystem, 3000);  // let the lamp state be read first
 setInterval(loadSystem, 5000);
 </script>

@@ -2,14 +2,23 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <Preferences.h>
+#include <Update.h>
+#include <ArduinoOTA.h>
+#include <esp_ota_ops.h>
 #include <map>
 #include "config.h"
 #include "index_html.h"
+#include "icons.h"
 
 // Firmware version, shown on the page next to the title. Change it with every release
 // (or pass -DFW_VERSION=\"x.y.z\" in build_flags).
 #ifndef FW_VERSION
-#define FW_VERSION "1.1.0"
+#define FW_VERSION "1.3.0"
+#endif
+
+// The password for /api/*: set it in config.h or build_flags; empty - no password
+#ifndef API_TOKEN
+#define API_TOKEN ""
 #endif
 
 WebServer server(80);
@@ -135,6 +144,70 @@ void handleRoot() {
   server.send(200, "text/html; charset=utf-8", INDEX_HTML);
 }
 
+// ---------- Home-screen app (PWA) ----------
+// "Add to Home Screen" on a phone takes the name, colors and icon from here; the app opens without the browser bar
+const char MANIFEST[] PROGMEM = R"JSON({
+  "name": "Lamp remote",
+  "short_name": "Lamp",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0d0f24",
+  "theme_color": "#0d0f24",
+  "icons": [
+    {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+    {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ]
+})JSON";
+
+void handleManifest() {
+  server.sendHeader("Cache-Control", "max-age=86400");
+  server.send(200, "application/manifest+json", MANIFEST);
+}
+
+// The icons do not change between firmware versions often: the browser may keep them for a week
+void sendIcon(const uint8_t *data, size_t len) {
+  server.sendHeader("Cache-Control", "max-age=604800");
+  server.send_P(200, "image/png", (const char *)data, len);
+}
+
+// ---------- Access to /api/* ----------
+// 1. A request from a browser must carry the X-Lamp header; the page sends it with every request.
+//    Without this check any web page open on a phone in the same network could switch the lamp with
+//    <img src="http://board/api/set?...">. Another site cannot add its own header to a request to the board
+//    (the browser would first ask the board for permission, and the board does not give it), and it cannot
+//    change the User-Agent. curl and scripts are not browsers, so they need nothing extra.
+// 2. If API_TOKEN is set, every request must carry it: the X-Token header or ?token=.
+const char *COLLECT_HEADERS[] = {"X-Token", "X-Lamp", "User-Agent"};
+
+// Comparison that takes the same time whatever the first wrong character is
+bool sameToken(const String &a, const char *b) {
+  size_t n = strlen(b);
+  uint8_t diff = a.length() != n;
+  for (size_t i = 0; i < n; i++) diff |= (uint8_t)(i < a.length() ? a[i] : 0) ^ (uint8_t)b[i];
+  return diff == 0;
+}
+
+// 0 - the request may go on, otherwise the HTTP code of the refusal
+int accessError() {
+  if (server.header("User-Agent").startsWith("Mozilla/") && !server.hasHeader("X-Lamp")) return 403;
+  if (API_TOKEN[0] == 0) return 0;
+  String t = server.hasHeader("X-Token") ? server.header("X-Token") : server.arg("token");
+  return sameToken(t, API_TOKEN) ? 0 : 401;
+}
+
+bool allowed() {
+  int e = accessError();
+  if (e == 403) server.send(403, "application/json", "{\"ok\":false,\"error\":\"browser request without X-Lamp\"}");
+  if (e == 401) server.send(401, "application/json", "{\"ok\":false,\"error\":\"token\"}");
+  return e == 0;
+}
+
+// Registers an /api handler that runs only after the access check
+void api(const char *path, HTTPMethod method, void (*handler)()) {
+  server.on(path, method, [handler]() { if (allowed()) handler(); });
+}
+
 void handleState() {
   String reply = sendCmd("get_prop",
       "[\"power\",\"bright\",\"ct\",\"bg_power\",\"bg_bright\",\"bg_hue\",\"bg_sat\",\"bg_flowing\",\"bg_rgb\",\"main_power\"]");
@@ -213,6 +286,8 @@ void handleSystem() {
   j += ",\"heap_min\":" + String(ESP.getMinFreeHeap());
   j += ",\"sketch\":" + String(ESP.getSketchSize());
   j += ",\"sketch_free\":" + String(ESP.getFreeSketchSpace());  // size of the firmware partition
+  const esp_partition_t *run = esp_ota_get_running_partition();
+  j += ",\"slot\":\"" + String(run ? run->label : "?") + "\"";  // app0 / app1: changes after every update
   j += ",\"uptime\":" + String(millis() / 1000);
   j += ",\"busy\":" + String(busyPct);
   j += ",\"temp\":" + (isnan(temp) ? String("null") : String(temp, 1));
@@ -237,6 +312,56 @@ void handleScenesPost() {
   }
   prefs.putString("scenes", body);
   server.send(200, "application/json", "{\"ok\":true}");
+}
+
+// ---------- Firmware update over Wi-Fi ----------
+// From the page: POST /api/update with the firmware.bin file (multipart). The file goes straight into the free
+// app slot of the flash; if it arrives whole, the board switches to it and reboots. A broken or cut-off file is
+// not switched to: the board keeps running the old firmware.
+//   curl -F "firmware=@.pio/build/esp32-c6-zero/firmware.bin" http://<address>/api/update
+// From PlatformIO: pio run -e ota -t upload (ArduinoOTA, see platformio.ini).
+String otaError;  // empty - so far so good
+
+void handleUpdateUpload() {
+  HTTPUpload &up = server.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    otaError = "";
+    if (accessError()) { otaError = "access"; return; }  // the reply is sent by handleUpdateDone
+    Serial.printf("update: %s\n", up.filename.c_str());
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) otaError = Update.errorString();
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (otaError.length() == 0 && Update.write(up.buf, up.currentSize) != up.currentSize) otaError = Update.errorString();
+  } else if (up.status == UPLOAD_FILE_END) {
+    if (otaError.length() == 0 && !Update.end(true)) otaError = Update.errorString();
+    if (otaError.length() == 0) Serial.printf("update: %u bytes written\n", (unsigned)up.totalSize);
+  } else if (up.status == UPLOAD_FILE_ABORTED) {
+    otaError = "the upload was interrupted";
+  }
+  if (otaError.length() && otaError != "access" && Update.isRunning()) Update.abort();
+}
+
+void handleUpdateDone() {
+  if (!allowed()) return;
+  if (otaError.length() || !Update.isFinished()) {
+    String e = otaError.length() ? otaError : String("no file");
+    Serial.println("update failed: " + e);
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"" + jsonEscape(e) + "\"}");
+    return;
+  }
+  server.send(200, "application/json", "{\"ok\":true}");
+  delay(300);  // let the reply reach the browser
+  ESP.restart();
+}
+
+// ArduinoOTA: upload from PlatformIO over Wi-Fi. It also announces the board as <WIFI_HOSTNAME>.local (mDNS).
+// The password is API_TOKEN, if it is set.
+void setupArduinoOta() {
+  ArduinoOTA.setHostname(WIFI_HOSTNAME);
+  if (API_TOKEN[0]) ArduinoOTA.setPassword(API_TOKEN);
+  ArduinoOTA.onStart([] { Serial.println("ota: start"); });
+  ArduinoOTA.onEnd([] { Serial.println("ota: done, rebooting"); });
+  ArduinoOTA.onError([](ota_error_t e) { Serial.printf("ota: error %u\n", (unsigned)e); });
+  ArduinoOTA.begin();
 }
 
 void handleReboot() {
@@ -671,20 +796,29 @@ void setup() {
     Serial.println("Wi-Fi did not connect, check config.h");
   }
 
+  server.collectHeaders(COLLECT_HEADERS, 3);
   server.on("/", HTTP_GET, handleRoot);
-  server.on("/api/state", HTTP_GET, handleState);
-  server.on("/api/set", HTTP_GET, handleSet);
-  server.on("/api/system", HTTP_GET, handleSystem);
-  server.on("/api/scene", HTTP_GET, handleScene);
-  server.on("/api/scenes", HTTP_GET, handleScenesGet);
-  server.on("/api/scenes", HTTP_POST, handleScenesPost);
-  server.on("/api/reboot", HTTP_POST, handleReboot);
+  server.on("/manifest.webmanifest", HTTP_GET, handleManifest);
+  server.on("/icon-192.png", HTTP_GET, [] { sendIcon(ICON_192, ICON_192_LEN); });
+  server.on("/icon-512.png", HTTP_GET, [] { sendIcon(ICON_512, ICON_512_LEN); });
+  server.on("/apple-touch-icon.png", HTTP_GET, [] { sendIcon(ICON_192, ICON_192_LEN); });  // iOS asks for it by this name
+  server.on("/favicon.ico", HTTP_GET, [] { sendIcon(ICON_192, ICON_192_LEN); });
+  api("/api/state", HTTP_GET, handleState);
+  api("/api/set", HTTP_GET, handleSet);
+  api("/api/system", HTTP_GET, handleSystem);
+  api("/api/scene", HTTP_GET, handleScene);
+  api("/api/scenes", HTTP_GET, handleScenesGet);
+  api("/api/scenes", HTTP_POST, handleScenesPost);
+  api("/api/reboot", HTTP_POST, handleReboot);
+  server.on("/api/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);  // the access check is inside
   server.begin();
+  setupArduinoOta();
 }
 
 void loop() {
   uint32_t t0 = micros();
   server.handleClient();
+  ArduinoOTA.handle();
   busyUs += micros() - t0;
   if (millis() - busyWindowStart >= 10000) {
     uint32_t pct = busyUs / ((millis() - busyWindowStart) * 10UL);  // microseconds to percent of the window

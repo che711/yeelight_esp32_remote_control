@@ -1,6 +1,7 @@
 """Checks that need neither the board nor the lamp. They run in GitHub Actions and by hand:
     python3 tests/check_static.py
 """
+import json
 import re
 import shutil
 import subprocess
@@ -57,6 +58,22 @@ if not re.search(r'#define FW_VERSION "\d+\.\d+\.\d+"', main_cpp):
     fail('main.cpp must define FW_VERSION as "x.y.z"')
 if "\"fw\"" not in page_h or "showVersion" not in page_h:
     fail("the page does not show the firmware version")
+
+# 6. The home-screen app: the manifest is valid JSON and every icon it names is served by the board
+m = re.search(r'R"JSON\((.*?)\)JSON"', main_cpp, re.S)
+if not m:
+    fail("main.cpp has no MANIFEST")
+else:
+    try:
+        manifest = json.loads(m.group(1))
+        for icon in manifest.get("icons", []):
+            if '"%s"' % icon["src"] not in main_cpp:
+                fail("the manifest names %s, but the board does not serve it" % icon["src"])
+    except ValueError as e:
+        fail("the manifest is not valid JSON: %s" % e)
+icons_h = ROOT / "src" / "icons.h"
+if not icons_h.exists() or "ICON_192" not in icons_h.read_text() or "ICON_512" not in icons_h.read_text():
+    fail("src/icons.h with ICON_192 and ICON_512 is missing: python3 tools/make_icons.py")
 
 if errors:
     sys.exit(1)

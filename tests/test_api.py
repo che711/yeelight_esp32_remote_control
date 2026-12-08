@@ -4,6 +4,7 @@ How to run:
   1. In config.h set LAMP_IP to this computer's address (LAMP_PORT = 55443) and flash the board.
   2. pip install pytest
   3. BOARD_URL=http://<board address> pytest -v tests
+     If API_TOKEN is set in the firmware, also pass it: BOARD_TOKEN=<token>
 
 The test sends requests to the board (/api/*), and the fake lamp (fake_lamp.py), which the test starts itself,
 records which commands arrived. After each test it checks that the lamp's rules were not broken:
@@ -25,6 +26,8 @@ from fake_lamp import FakeLamp
 
 BOARD = os.environ.get("BOARD_URL", "").rstrip("/")
 LAMP_PORT = int(os.environ.get("LAMP_PORT", "55443"))
+TOKEN = os.environ.get("BOARD_TOKEN", "")
+BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
 ROOT = Path(__file__).resolve().parent.parent
 
 pytestmark = pytest.mark.skipif(not BOARD, reason="BOARD_URL is not set (the board address, e.g. http://192.168.1.50)")
@@ -43,12 +46,16 @@ EFFECTS = board_effects()
 
 # ---------- helpers ----------
 
-def api(path, params=None, method="GET", body=None, timeout=40):
-    """Returns (status code, parsed JSON)."""
+def api(path, params=None, method="GET", body=None, timeout=40, headers=None, token=True):
+    """Returns (status code, parsed JSON). token=False sends the request without the password."""
     url = BOARD + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
+    extra = headers or {}
     headers = {"Content-Type": "application/json"} if body is not None else {}
+    if token and TOKEN:
+        headers["X-Token"] = TOKEN
+    headers.update(extra)
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -132,6 +139,29 @@ def test_state(lamp):
         assert key in j, key
     assert lamp.methods() == ["get_prop"]
     assert "main_power" in lamp.commands[0].params
+
+
+# ---------- access ----------
+
+def test_browser_request_needs_x_lamp(lamp):
+    """A browser request without X-Lamp (for example <img src> on another site) is refused and does not reach the lamp."""
+    status, _ = api("/api/set", {"power": "off"}, headers={"User-Agent": BROWSER_UA})
+    assert status == 403
+    assert lamp.methods() == []
+    # The page itself sends X-Lamp
+    status, j = api("/api/system", headers={"User-Agent": BROWSER_UA, "X-Lamp": "1"})
+    assert status == 200 and j["version"]
+
+
+@pytest.mark.skipif(not TOKEN, reason="BOARD_TOKEN is not set (the firmware has no API_TOKEN)")
+def test_token_is_required(lamp):
+    status, _ = api("/api/set", {"power": "off"}, token=False)
+    assert status == 401
+    status, _ = api("/api/set", {"power": "off"}, token=False, headers={"X-Token": TOKEN + "x"})
+    assert status == 401
+    assert lamp.methods() == []
+    status, j = api("/api/system", {"token": TOKEN}, token=False)  # the password in the query also works
+    assert status == 200 and j["version"]
 
 
 # ---------- main light ----------
