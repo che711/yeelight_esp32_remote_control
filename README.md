@@ -105,7 +105,31 @@ Power both modules from **3V3**, not 5V: the encoder module has pull-up resistor
 | Screen | `VCC` | 3V3 |
 | Screen | `GND` | GND |
 
-Other pins can be set in `config.h`. Do not use GPIO8 (the board's RGB LED), GPIO9 (BOOT button), GPIO12/13 (USB) and the strapping pins GPIO4, 5, 15.
+Where the pins are on the board (from the Waveshare pin list; which end is pin 1 is not stated there, so go by the labels printed on the board):
+
+```text
+ Left edge               Right edge
+ 5V                      TX (GPIO16)
+ GND    <- encoder GND   RX (GPIO17)
+ 3V3    <- encoder +     GPIO14
+ GPIO0  <- encoder CLK   GPIO15
+ GPIO1  <- encoder DT    GPIO18  -> screen SDA
+ GPIO2  <- encoder SW    GPIO19  -> screen SCL
+ GPIO3                   GPIO20
+ GPIO4                   GPIO21
+ GPIO5                   GPIO22
+```
+
+3V3 and GND are on the left edge only: the screen's `VCC` and `GND` go there too, next to the encoder's wires (join them on a breadboard or solder two wires to one pin).
+
+Other pins can be set in `config.h`; GPIO3 and GPIO20-22 are free. Do not use:
+
+- GPIO8: the board's RGB LED; it must also be high at reset for the board to enter download mode;
+- GPIO9: the BOOT button;
+- GPIO12, GPIO13: USB (flashing over USB and the serial monitor stop working);
+- GPIO15: a strapping pin (selects the JTAG source at reset).
+
+GPIO4 and GPIO5 work as normal pins; they matter at reset only in the SDIO slave mode, which this firmware does not use.
 
 ### Settings in `config.h`
 
