@@ -6,14 +6,17 @@ The project exists because the original remote was lost. The Yeelight cloud is n
 
 ## Features
 
-- **Main light:** brightness, color temperature, on and off. Turning it off keeps the backlight lit (the page sets the backlight again right after the lamp turns both lights off).
-- **Backlight:** color, saturation, a "White" button in the Effect block and "Lock color" (stops an effect on the current color). The backlight brightness is always 100%.
-- **Effects:** Wave, Campfire, Candle, Sunset, Sunrise, Storm, Ocean, Lava, Heartbeat, Garland, Police.
-- **Color cycling:** Rainbow, Warm, Cold, Neon, Pastel, with a "Brightness swing" slider.
+- **Quick controls (top block, always visible):** two power tiles (main light and backlight), a "Turn everything off / on" button and one grid with every backlight scheme: Solid, White, color cycling (Rainbow, Warm, Cold, Neon, Pastel) and effects (Wave, Campfire, Candle, Sunset, Sunrise, Storm, Ocean, Lava, Heartbeat, Garland, Police). A scheme button turns the backlight on by itself; the lit scheme is highlighted.
+- **Main light settings (collapsed):** brightness and color temperature; the header shows the current values. The main light and the backlight are switched separately: turning the main light off does not touch the backlight or its effect.
+- **Backlight settings (collapsed):** "Lock color" (stops an effect on the current color), effect speed, "Brightness swing" for color cycling, color and saturation. The backlight brightness is always 100%.
 - **Sleep timer:** the backlight fades out over the chosen time (up to 120 minutes on the page, up to 240 through the API).
 - **Scenes:** up to 8 saved backlight settings, stored in the board's memory and kept across reboots.
 - **System block:** firmware version and build date, chip, memory, server load, temperature, Wi-Fi, IP, board reboot. The version is also shown next to the page title.
 - **Terminal API block:** ready-made `curl` commands with a copy button.
+- **Home-screen app:** "Add to Home Screen" on a phone gives the remote its own icon and opens it without the browser bar.
+- **Firmware update over Wi-Fi:** from the System block (pick `firmware.bin`) or from PlatformIO (`pio run -e ota -t upload`).
+- **Panel on the board (optional):** a rotary encoder turns the main light brightness and switches everything off with a press; a small screen shows the board's address and the state of both lights. See [Panel: encoder and screen](#panel-encoder-and-screen).
+- **Protection:** other web sites cannot switch the lamp through your browser; an optional password (`API_TOKEN`) for the page and the API.
 
 The effects run on the lamp itself; the board only starts them. At any moment the whole backlight shows one color: the lamp cannot show different colors along its length.
 
@@ -22,6 +25,7 @@ The effects run on the lamp itself; the board only starts them. At any moment th
 - A Waveshare ESP32-C6-Zero board.
 - A Yeelight Screen Light Bar Pro on the same Wi-Fi network.
 - LAN Control enabled for the lamp in the Yeelight app.
+- Optional, for the panel: a rotary encoder module with a button (KY-040 or similar) and a 0.96" OLED screen 128x64 with I2C (SSD1306).
 - [PlatformIO](https://platformio.org/) (pioarduino platform, Arduino framework).
 - For the tests and checks: Python 3 and Node.js.
 
@@ -35,10 +39,11 @@ The effects run on the lamp itself; the board only starts them. At any moment th
    #define LAMP_PORT     55443            // the lamp's control port
    #define WIFI_SSID     "your-network"
    #define WIFI_PASS     "your-password"
-   #define WIFI_HOSTNAME "lamp-remote"    // how the board appears in the router's list
+   #define WIFI_HOSTNAME "lamp-remote"    // how the board appears in the router's list and as <name>.local
+   #define API_TOKEN     ""               // optional password for the page and the API, empty - none
    ```
 
-2. `platformio.ini` must have: the board `esp32-c6-devkitc-1`, the flags `-DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1`, monitor speed 115200 and upload speed 460800.
+2. `platformio.ini` must have: the board `esp32-c6-devkitc-1`, the flags `-DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1`, monitor speed 115200 and upload speed 460800, 4 MB flash and the `min_spiffs.csv` partition table (two 1.9 MB firmware slots for updates over Wi-Fi).
 
 3. Build and flash:
 
@@ -48,13 +53,108 @@ The effects run on the lamp itself; the board only starts them. At any moment th
    pio device monitor           # serial monitor
    ```
 
-4. The monitor prints the board's address: `Page: http://<address>`. Open it in a browser. The page itself is in English.
+4. The monitor prints the board's address: `Page: http://<address>`. Open it in a browser (or `http://<WIFI_HOSTNAME>.local`). The page itself is in English.
+
+The first flash after the partition table changed (firmware 1.3.0) must go over USB. The scenes are kept: their memory area did not move.
+
+### Updates over Wi-Fi
+
+After that, USB is not needed:
+
+- **From the page:** System block, "Firmware update": pick `.pio/build/esp32-c6-zero/firmware.bin` (or `firmware.bin` from the GitHub Actions artifact) and press Install. Not `firmware.factory.bin`: that is a full flash image for USB.
+- **From PlatformIO:** `pio run -e ota -t upload`. It looks for the board as `lamp.local`; if that does not resolve, add `--upload-port <address>`. With a password: `LAMP_TOKEN=<token> pio run -e ota -t upload`.
+- **From a terminal:** `curl -F "firmware=@.pio/build/esp32-c6-zero/firmware.bin" <address>/api/update` (plus `-H "X-Token: <token>"` with a password).
+
+A file that arrives broken or cut off is not switched to: the board keeps running the old firmware. The System block shows which slot is running (`app0` / `app1`): it changes after every update.
+
+### Home-screen app
+
+Open the page on the phone and choose "Add to Home Screen" (Safari: the Share button; Chrome: the ⋮ menu). On iPhone the remote then opens full-screen like an app. On Android over plain `http://` Chrome adds a shortcut with the icon that opens in a browser tab: a full install needs HTTPS, which the board does not have.
 
 The Wi-Fi power is limited to 8.5 dBm: on this board the radio does not work at full power.
 
+## Panel: encoder and screen
+
+The board works without them; if they are connected, the lamp can be controlled without a phone.
+
+| Action | What it does |
+|---|---|
+| Turn | Main light brightness: 1%, 5%, 10% ... 100% (5% per click). Turning down past 1% turns the main light off, turning up from off turns it on. The backlight is not touched. |
+| Short press | Everything off. If everything is already off: both lights on (main light at its last brightness), like "Turn everything off / on" on the page. |
+| Long press (0.7 s) | Backlight on / off. |
+
+The screen shows the board's address (open it in a browser), the main light (`off` or brightness with a bar), the backlight (`off`, `color`, the effect's name or the sleep timer) and a status line: `<WIFI_HOSTNAME>.local`, `lamp: no reply`, `no Wi-Fi` or what the last press did. While the knob turns, the screen shows the brightness in large digits.
+
+The screen turns off 30 s after the last turn or press, so the picture does not burn into the OLED. Any turn or press turns it on again and acts at once. While the screen is off the panel sends the lamp nothing; while it is on, it reads the lamp's state when the kept one is older than 30 s, like an open page.
+
+The knob does not send every click: the lamp takes at most 36 commands a minute from the board. While the knob turns, the brightness goes to the lamp at most every 2 s; when it stops, the last value goes after 0.3 s.
+
+### Wiring
+
+Power both modules from **3V3**, not 5V: the encoder module has pull-up resistors to its `+` pin, and 5V on the board's pins damages them.
+
+| Module | Pin | ESP32-C6-Zero |
+|---|---|---|
+| Encoder | `CLK` | GPIO0 |
+| Encoder | `DT` | GPIO1 |
+| Encoder | `SW` | GPIO2 |
+| Encoder | `+` | 3V3 |
+| Encoder | `GND` | GND |
+| Screen | `SDA` | GPIO18 |
+| Screen | `SCL` | GPIO19 |
+| Screen | `VCC` | 3V3 |
+| Screen | `GND` | GND |
+
+Where the pins are on the board (from the Waveshare pin list; which end is pin 1 is not stated there, so go by the labels printed on the board):
+
+```text
+ Left edge               Right edge
+ 5V                      TX (GPIO16)
+ GND    <- encoder GND   RX (GPIO17)
+ 3V3    <- encoder +     GPIO14
+ GPIO0  <- encoder CLK   GPIO15
+ GPIO1  <- encoder DT    GPIO18  -> screen SDA
+ GPIO2  <- encoder SW    GPIO19  -> screen SCL
+ GPIO3                   GPIO20
+ GPIO4                   GPIO21
+ GPIO5                   GPIO22
+```
+
+3V3 and GND are on the left edge only: the screen's `VCC` and `GND` go there too, next to the encoder's wires (join them on a breadboard or solder two wires to one pin).
+
+Other pins can be set in `config.h`; GPIO3 and GPIO20-22 are free. Do not use:
+
+- GPIO8: the board's RGB LED; it must also be high at reset for the board to enter download mode;
+- GPIO9: the BOOT button;
+- GPIO12, GPIO13: USB (flashing over USB and the serial monitor stop working);
+- GPIO15: a strapping pin (selects the JTAG source at reset).
+
+GPIO4 and GPIO5 work as normal pins; they matter at reset only in the SDIO slave mode, which this firmware does not use.
+
+### Settings in `config.h`
+
+All are optional; the defaults are in `src/panel.h`.
+
+```cpp
+#define PANEL_ENABLED  1      // 0 - no encoder and no screen
+#define ENC_PIN_A      0      // CLK
+#define ENC_PIN_B      1      // DT
+#define ENC_PIN_SW     2      // the button
+#define ENC_REVERSE    0      // 1 - brightness goes the wrong way
+#define ENC_HALF_STEP  0      // 1 - the brightness changes only every second click
+#define OLED_SDA       18
+#define OLED_SCL       19
+#define OLED_ADDR      0x3C   // some screens use 0x3D
+#define OLED_SH1106    0      // 1 - the screen has an SH1106 chip (the picture is shifted by 2 columns otherwise)
+#define OLED_FLIP      0      // 1 - turn the picture by 180 degrees
+#define SCREEN_SLEEP_S 30     // the screen turns off after this many seconds; 0 - never
+```
+
+If the screen does not answer at start, the monitor prints `panel: no screen at 0x3C ...` and the encoder works without it.
+
 ## Using it from a terminal
 
-There is no password: anyone on your network can control the lamp. Below, `<address>` is the board's address.
+Below, `<address>` is the board's address. If `API_TOKEN` is set, add `-H "X-Token: <token>"` (or `&token=<token>`) to every command; the Terminal API block on the page adds it for you.
 
 ```
 curl <address>/api/state                                          # lamp state
@@ -63,7 +163,8 @@ curl "<address>/api/set?bg_power=on&hue=0&sat=100&bg_bright=80"   # red backligh
 curl "<address>/api/set?bg_flow=fire&flow_ms=2000&bg_bright=80"   # campfire
 curl "<address>/api/set?bg_flow=sunset&flow_ms=900000"            # sunset over 15 minutes
 curl "<address>/api/set?bg_sleep=30&hue=30&sat=80&bg_bright=60"   # sleep timer for 30 minutes
-curl "<address>/api/set?power=off"                                # turn everything off
+curl "<address>/api/set?power=off"                                # turn the main light off
+curl "<address>/api/set?power=off&bg_power=off"                   # turn everything off
 curl -G "<address>/api/scene" --data-urlencode "name=Evening"     # start a scene
 ```
 
@@ -73,7 +174,7 @@ Parameters can be combined with `&`.
 
 | Parameter | Value |
 |---|---|
-| `power` | `on`, `off`: both lights at once |
+| `power` | `on`, `off`: the main light only (the backlight is `bg_power`; everything off: `power=off&bg_power=off`) |
 | `main` | `dim`, `restore`: dim the main light to 1% or return its brightness (`main_save` remembers the current one) |
 | `bright`, `ct` | main light brightness 1-100, temperature 2700-6500 K |
 | `bg_power` | `on`, `off`: the backlight |
@@ -96,14 +197,22 @@ Parameters can be combined with `&`.
 | `GET`, `POST /api/scenes` | read or write the whole list of scenes |
 | `GET /api/system` | board information, including the firmware version and build date |
 | `POST /api/reboot` | reboot the board |
+| `POST /api/update` | install new firmware (multipart, field `firmware`), the board reboots afterwards |
+| `GET /manifest.webmanifest`, `/icon-192.png`, `/icon-512.png` | the home-screen app (no password needed) |
+
+### Access
+
+- **Other sites:** a request from a browser (its User-Agent starts with `Mozilla/`) must carry the `X-Lamp` header, otherwise the board replies 403. The page sends it. A web page from another site cannot add this header, so it cannot switch the lamp through your browser (for example with `<img src="http://<address>/api/set?power=off">`). curl and scripts are not affected. Opening an `/api/...` link in the browser address bar is refused too.
+- **Password:** if `API_TOKEN` is set, every `/api/*` request must carry it in the `X-Token` header or as `token=`; otherwise the board replies 401. The page asks for it once and keeps it in the browser. The same password protects `pio run -e ota -t upload`. Without a password anyone on your network can control the lamp and install firmware.
 
 ## Lamp quirks
 
 The remote is built the way it is because of these:
 
-- The lamp accepts about 60 commands per minute, otherwise it goes silent. The board keeps at least 0.3 s between commands and sends no more than 50 commands in any 60 seconds (if the limit is reached it waits for up to 10 seconds, then skips the command). The page sends slider commands no more than once per 1.2 s.
+- The lamp's documented limit is 60 commands per minute, but when it gets a new connection for every command it goes silent for about a minute already at ~45 per minute (it accepts the connection and does not reply). It also sometimes does not accept a new connection at all for several seconds. Over one open connection it took 45 commands per minute for 3 minutes without a problem. So the board keeps one connection to the lamp open and sends every command over it; if the connection breaks, the next command opens a new one (and a command that hit a closed connection is repeated once). The board also keeps at least 0.3 s between commands and sends no more than 36 commands in any 60 seconds (if the limit is reached it waits for up to 10 seconds, then skips the command). The page sends slider commands no more than once per 2 s.
+- Over the open connection the lamp sends a notification on every change, also changes made from the Yeelight app or the remote. The board keeps the lamp state from them, so `/api/state` usually costs no lamp command: the board asks the lamp with `get_prop` at most once per 30 s, after any command, and after the connection was reopened. `/api/state?fresh=1` always asks the lamp. After the lamp failed to answer, the board does not ask it for the state for 10 s.
 - The `bg_set_power on` command replies "ok" but does not turn the backlight on. So the backlight is turned on with a `bg_set_scene` scene; then the board checks `bg_power` and, if needed, switches it with `bg_toggle`.
-- There is no command to turn off only the main light: `set_power` and `toggle` act on both lights. So the page turns both lights off and, in the same request, sets the backlight again. The backlight blinks for a moment, a running effect starts over and a sleep timer is restarted with the time left. The API still has `main=dim`, which dims the main light to 1%.
+- `set_power` acts on the main light only, in both directions: the backlight, its effect and its sleep timer keep running (checked on the lamp on 2026-12-08). So "Turn everything off" sends `power=off` and `bg_power=off`. `bg_power=off` on a backlight that is already off replies "ok". The API also has `main=dim`, which dims the main light to 1%.
 - The `power` property means "the main light or the backlight is on". The state of the main light is reported by `main_power`.
 
 ## Tests
@@ -124,7 +233,11 @@ The board tests use a fake lamp, `tests/fake_lamp.py`: the test sends requests t
    BOARD_URL=http://<board address> pytest -v tests
    ```
 
+   If `API_TOKEN` is set, add `BOARD_TOKEN=<token>`.
+
    If the lamp port is not 55443, add `LAMP_PORT=<port>`.
+
+Do not touch the encoder while the tests run: its commands would mix with the tests' commands.
 
 The scene tests temporarily overwrite the scenes on the board and restore the previous ones at the end. After the tests put the real lamp address back into `config.h`.
 
@@ -144,8 +257,12 @@ The workflow `.github/workflows/ci.yml` runs on every push and pull request:
 ├── .github/workflows/ci.yml   checks and firmware build
 ├── src/
 │   ├── main.cpp               firmware: lamp connection, API, effects, scenes
+│   ├── panel.h, panel.cpp     encoder and screen on the board, their pins and options
 │   ├── index_html.h           the web page as one string (HTML, CSS, JS)
+│   ├── icons.h                the app icons (generated by tools/make_icons.py)
 │   └── config.h               your Wi-Fi and lamp settings (not committed)
+├── tools/
+│   └── make_icons.py          draws the icons and writes src/icons.h (needs Pillow)
 └── tests/
     ├── fake_lamp.py           the fake lamp
     ├── test_api.py            board tests
@@ -164,7 +281,7 @@ The version is the `FW_VERSION` define at the top of `src/main.cpp` (format `x.y
 
 ## Known limitations
 
-- There is no password on the page or the API.
+- The board speaks plain HTTP: the password travels over your Wi-Fi unencrypted.
 - After the board reboots, a running effect is shown on the page as "Rainbow": the lamp does not say which effect is running.
 - Sunset turns the backlight off at the end, sunrise stays on the last color. The sleep timer fades in the color set on the sliders.
 - Not verified on a real lamp: long effect chains (campfire, storm, garland, police, lava, ocean), long sunset and sunrise durations (up to 30 minutes), the sleep timer up to 120 minutes, the `/api/scene` reply, and the `bg_flowing`, `bg_rgb` and `main_power` properties in `get_prop`. If the lamp replies with anything other than "ok", send the lines from the serial monitor: the command (`->`) and the reply (`<-`). Every line carries the board's uptime in milliseconds, and the command line also shows how long it waited for its turn (`waited`), so you can see where the time goes.

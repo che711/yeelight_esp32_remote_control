@@ -2,17 +2,48 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <Preferences.h>
+#include <Update.h>
+#include <ArduinoOTA.h>
+#include <esp_ota_ops.h>
 #include <map>
 #include "config.h"
 #include "index_html.h"
+#include "icons.h"
+#include "panel.h"
 
 // Firmware version, shown on the page next to the title. Change it with every release
 // (or pass -DFW_VERSION=\"x.y.z\" in build_flags).
 #ifndef FW_VERSION
-#define FW_VERSION "1.1.0"
+#define FW_VERSION "1.5.0"
 #endif
 
-WebServer server(80);
+// The password for /api/*: set it in config.h or build_flags; empty - no password
+#ifndef API_TOKEN
+#define API_TOKEN ""
+#endif
+
+// WebServer serves one connection at a time, and for a connection that has sent nothing yet it waits up to 5 s.
+// Browsers open spare connections in advance (Chrome does it all the time) and often send nothing on them; while
+// the server waits on such a connection every other request stands in line, the page hits its time limit and shows
+// "lamp not responding" although the lamp is fine. So a connection that has been silent for SILENT_DROP_MS is
+// dropped as soon as another one is waiting. A browser repeats a request that was cut on such a spare connection.
+const uint32_t SILENT_DROP_MS = 500;
+
+class LampServer : public WebServer {
+public:
+  using WebServer::WebServer;
+  void handleClient() {
+    if (_currentStatus == HC_WAIT_READ && !_currentClient.available() &&
+        millis() - _statusChange > SILENT_DROP_MS && _server.hasClient()) {
+      _currentClient.stop();
+      _currentClient = NetworkClient();
+      _currentStatus = HC_NONE;
+    }
+    WebServer::handleClient();
+  }
+};
+
+LampServer server(80);
 Preferences prefs;  // board memory that survives reboots: scenes are stored here
 uint32_t cmdId = 1;
 uint32_t lastWifiTry = 0;
@@ -35,12 +66,80 @@ uint8_t busyPct = 0;
 
 // ---------- Talking to the lamp ----------
 
-// Pacing of the commands. The lamp accepts about 60 commands per minute and goes silent for a minute or more
-// if it gets more. We keep a short pause between commands and at most 50 commands in any 60 seconds
-// (a margin below the lamp's limit).
+// Pacing of the commands. The lamp's documented limit is 60 commands per minute. When the board opened a new
+// connection for every command, the lamp went silent for about a minute already at ~45 commands per minute;
+// over one open connection it took 45 per minute for 3 minutes without a problem (measured on 2026-12-08).
+// We keep a short pause between commands and at most 36 commands in any 60 seconds.
 const uint32_t CMD_MIN_GAP_MS = 300;
-const int CMD_MAX_PER_MIN = 50;
+const int CMD_MAX_PER_MIN = 36;
 const uint32_t CMD_WAIT_LIMIT_MS = 10000;  // do not block the server longer than this while waiting for a free slot
+uint32_t lampSilentAt = 0;  // when the lamp last failed to answer (0 - it answered the last command)
+uint32_t lampCmdAt = 0;     // when the last command was sent
+
+// The lamp's properties as the board knows them: get_prop fills them, and the lamp's {"method":"props"}
+// notifications on the open connection keep them up to date. /api/state answers from them (see handleState).
+const char *const PROP_NAMES[] = {"power", "bright", "ct", "bg_power", "bg_bright", "bg_hue", "bg_sat",
+                                  "bg_flowing", "bg_rgb", "main_power"};
+const int PROP_N = 10;
+String props[PROP_N];
+uint32_t propsAt = 0;  // when get_prop last filled them; 0 - not known
+
+// {"method":"props","params":{"ct":6400,"bg_power":"on"}}: takes the known properties from a notification
+void onProps(const String &line) {
+  if (!propsAt) return;  // nothing known yet: a whole get_prop comes first
+  int from = line.indexOf("\"params\":{");
+  if (from < 0) return;
+  for (int i = 0; i < PROP_N; i++) {
+    String tag = String("\"") + PROP_NAMES[i] + "\":";  // with the quote: "power" does not match "bg_power"
+    int k = line.indexOf(tag, from);
+    if (k < 0) continue;
+    k += tag.length();
+    int e = k;
+    if (line[k] == '"') e = line.indexOf('"', ++k);
+    else while (e < (int)line.length() && line[e] != ',' && line[e] != '}') e++;
+    if (e > k) props[i] = line.substring(k, e);
+  }
+}
+
+// One connection to the lamp, kept open (see the pacing note above). If it breaks, the next command opens a new one.
+WiFiClient lamp;
+String lampLine;  // the incoming line being collected
+
+void lampClose() {
+  lamp.stop();
+  lampLine = "";
+  propsAt = 0;  // notifications may have been missed: the next /api/state asks the lamp
+}
+
+bool lampConnect() {
+  if (lamp.connected()) return true;
+  lampClose();
+  // 5 s: if the first packet is lost, the board's network stack sends it again only after 3 s
+  if (!lamp.connect(LAMP_IP, LAMP_PORT, 5000)) {
+    Serial.println("lamp: no connection (check LAN Control and the IP)");
+    return false;
+  }
+  lamp.setNoDelay(true);
+  Serial.println("lamp: connected");
+  return true;
+}
+
+// Reads what the lamp has sent so far. Notifications are applied on the way; returns true and the line
+// when the line with idTag arrives
+bool lampRead(const String &idTag, String &reply) {
+  while (lamp.available()) {
+    char ch = (char)lamp.read();
+    if (ch == '\n') {
+      String line = lampLine;
+      lampLine = "";
+      if (idTag.length() && line.indexOf(idTag) >= 0) { reply = line; return true; }
+      if (line.indexOf("\"props\"") >= 0) onProps(line);
+    } else if (ch != '\r' && lampLine.length() < 1024) {
+      lampLine += ch;
+    }
+  }
+  return false;
+}
 
 // Sends one command to the lamp and returns the first line of the reply
 String sendCmd(const String &method, const String &params) {
@@ -62,46 +161,52 @@ String sendCmd(const String &method, const String &params) {
   uint32_t sentAt = millis();
   uint32_t waited = sentAt - waitStart;
   lastCmd = sentAt;
+  lampCmdAt = sentAt;
   times[pos] = sentAt;
   pos = (pos + 1) % CMD_MAX_PER_MIN;
 
-  WiFiClient c;
-  if (!c.connect(LAMP_IP, LAMP_PORT, 2000)) {
-    Serial.println("lamp: no connection (check LAN Control and the IP)");
-    return "";
-  }
-  c.setNoDelay(true);
   uint32_t id = cmdId++;
   String idTag = String("\"id\":") + id + ",";
   String json = String("{\"id\":") + id + ",\"method\":\"" + method + "\",\"params\":" + params + "}";
-  c.print(json + "\r\n");  // in one packet: the lamp drops the connection if "\r\n" arrives separately
-  // Wait for the reply for up to 3 seconds, read up to the end of the line.
-  // The timeout is explicit: setTimeout() has different units (seconds or milliseconds) in different core versions.
-  // Before the reply the lamp may send a {"method":"props",...} notification: skip such lines
-  // and wait for the line with our id.
-  String reply, line;
-  uint32_t t0 = millis();
-  bool got = false;
-  while (!got && millis() - t0 < 3000 && (c.connected() || c.available())) {
-    while (c.available()) {
-      char ch = (char)c.read();
-      if (ch == '\n') {
-        if (line.indexOf(idTag) >= 0) { reply = line; got = true; break; }
-        line = "";
-      } else if (ch != '\r') {
-        line += ch;
-      }
+  String reply;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    bool reused = lamp.connected();
+    if (!lampConnect()) break;
+    lampRead("", reply);  // take in the notifications that came while the connection was idle
+    // In one packet: the lamp drops the connection if "\r\n" arrives separately
+    bool written = lamp.print(json + "\r\n") > 0;
+    // Wait for the reply for up to 3 seconds. Before it the lamp may send {"method":"props",...} notifications:
+    // lampRead handles them and waits for the line with our id.
+    bool closed = !written;
+    uint32_t t0 = millis();
+    while (written && millis() - t0 < 3000) {
+      if (lampRead(idTag, reply)) break;
+      if (!lamp.connected() && !lamp.available()) { closed = true; break; }
+      delay(5);
     }
-    if (!got) delay(5);
+    if (reply.length()) break;
+    lampClose();  // the next command starts on a fresh connection
+    // The lamp may close a connection that has been open for a while: then the command is repeated once on a
+    // new one. A lamp that keeps the connection but does not reply (its limit) is not asked again.
+    if (!(closed && reused)) break;
+    Serial.println("lamp: the open connection was closed, repeating the command on a new one");
   }
-  c.stop();
   // Times are board uptime in ms: "waited" is how long the command waited for its turn, the second time is the reply
   Serial.printf("[%lu ms] -> %s  (waited %lu ms)\n[%lu ms] <- %s\n",
                 (unsigned long)sentAt, json.c_str(), (unsigned long)waited, (unsigned long)millis(), reply.c_str());
   if (reply.length() == 0) {
     Serial.println("lamp: connected but no reply (maybe the command limit, wait a minute)");
   }
+  lampSilentAt = reply.length() ? 0 : (millis() | 1);
   return reply;
+}
+
+// From loop(): notifications that come between commands
+void lampPoll() {
+  if (lamp.connected() || lamp.available()) {
+    String unused;
+    lampRead("", unused);
+  }
 }
 
 bool replyOk(const String &reply) {
@@ -135,19 +240,114 @@ void handleRoot() {
   server.send(200, "text/html; charset=utf-8", INDEX_HTML);
 }
 
-void handleState() {
-  String reply = sendCmd("get_prop",
-      "[\"power\",\"bright\",\"ct\",\"bg_power\",\"bg_bright\",\"bg_hue\",\"bg_sat\",\"bg_flowing\",\"bg_rgb\",\"main_power\"]");
-  String v[10];
-  int n = parseResult(reply, v, 10);
+// ---------- Home-screen app (PWA) ----------
+// "Add to Home Screen" on a phone takes the name, colors and icon from here; the app opens without the browser bar
+const char MANIFEST[] PROGMEM = R"JSON({
+  "name": "Yeelight Screen Light Bar Pro (YLTD003)",
+  "short_name": "Lamp",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0d0f24",
+  "theme_color": "#0d0f24",
+  "icons": [
+    {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+    {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ]
+})JSON";
+
+void handleManifest() {
+  server.sendHeader("Cache-Control", "max-age=86400");
+  server.send(200, "application/manifest+json", MANIFEST);
+}
+
+// The icons do not change between firmware versions often: the browser may keep them for a week
+void sendIcon(const uint8_t *data, size_t len) {
+  server.sendHeader("Cache-Control", "max-age=604800");
+  server.send_P(200, "image/png", (const char *)data, len);
+}
+
+// ---------- Access to /api/* ----------
+// 1. A request from a browser must carry the X-Lamp header; the page sends it with every request.
+//    Without this check any web page open on a phone in the same network could switch the lamp with
+//    <img src="http://board/api/set?...">. Another site cannot add its own header to a request to the board
+//    (the browser would first ask the board for permission, and the board does not give it), and it cannot
+//    change the User-Agent. curl and scripts are not browsers, so they need nothing extra.
+// 2. If API_TOKEN is set, every request must carry it: the X-Token header or ?token=.
+const char *COLLECT_HEADERS[] = {"X-Token", "X-Lamp", "User-Agent"};
+
+// Comparison that takes the same time whatever the first wrong character is
+bool sameToken(const String &a, const char *b) {
+  size_t n = strlen(b);
+  uint8_t diff = a.length() != n;
+  for (size_t i = 0; i < n; i++) diff |= (uint8_t)(i < a.length() ? a[i] : 0) ^ (uint8_t)b[i];
+  return diff == 0;
+}
+
+// 0 - the request may go on, otherwise the HTTP code of the refusal
+int accessError() {
+  if (server.header("User-Agent").startsWith("Mozilla/") && !server.hasHeader("X-Lamp")) return 403;
+  if (API_TOKEN[0] == 0) return 0;
+  String t = server.hasHeader("X-Token") ? server.header("X-Token") : server.arg("token");
+  return sameToken(t, API_TOKEN) ? 0 : 401;
+}
+
+bool allowed() {
+  int e = accessError();
+  if (e == 403) server.send(403, "application/json", "{\"ok\":false,\"error\":\"browser request without X-Lamp\"}");
+  if (e == 401) server.send(401, "application/json", "{\"ok\":false,\"error\":\"token\"}");
+  return e == 0;
+}
+
+// Registers an /api handler that runs only after the access check
+void api(const char *path, HTTPMethod method, void (*handler)()) {
+  server.on(path, method, [handler]() { if (allowed()) handler(); });
+}
+
+// Every open page asks for the state every 15 s. The board answers from props (kept up to date by the lamp's
+// notifications) and asks the lamp with get_prop at most once per STATE_CACHE_MS, however many pages are open.
+// The kept state is dropped by any command (applySet) and when the connection to the lamp breaks.
+// ?fresh=1 always asks the lamp. After the lamp failed to answer, it is not asked for SILENT_PAUSE_MS:
+// asking would only spend its limit.
+const uint32_t STATE_CACHE_MS = 30000;
+const uint32_t SILENT_PAUSE_MS = 10000;
+
+// Makes sure props hold the lamp's state: asks the lamp unless the kept state is fresh (see above).
+// Returns nullptr if props are good, otherwise why not: "no reply" or "refused". Also used by the panel.
+const char *refreshProps(bool fresh) {
+  if (!fresh && propsAt && lamp.connected() && millis() - propsAt < STATE_CACHE_MS) return nullptr;
+  if (!fresh && lampSilentAt && millis() - lampSilentAt < SILENT_PAUSE_MS) return "no reply";
+  String list;
+  for (int i = 0; i < PROP_N; i++) list += String(i ? ",\"" : "[\"") + PROP_NAMES[i] + "\"";
+  String reply = sendCmd("get_prop", list + "]");
+  String v[PROP_N];
+  int n = parseResult(reply, v, PROP_N);
   if (n < 7) {
-    server.send(200, "application/json", "{\"ok\":false}");
+    propsAt = 0;
+    return reply.length() ? "refused" : "no reply";
+  }
+  for (int i = 0; i < PROP_N; i++) props[i] = i < n ? v[i] : String("");
+  propsAt = millis() | 1;
+  return nullptr;
+}
+
+// Seconds until the sleep timer turns the backlight off, 0 - no timer
+int sleepLeftS() {
+  int32_t left = (bgEffect == "sleep") ? (int32_t)(sleepEndMs - millis()) / 1000 : 0;
+  return left > 0 ? left : 0;
+}
+
+void handleState() {
+  const char *err = refreshProps(server.hasArg("fresh"));
+  if (err) {
+    server.send(200, "application/json", String("{\"ok\":false,\"error\":\"") + err + "\"}");
     return;
   }
+  const String *v = props;  // values the lamp did not return are empty strings
   String j = "{\"ok\":true";
   // On this lamp "power" means "on" if at least one of the two lights (main or backlight) is on.
   // The state of the main light alone is reported by "main_power"; if the lamp did not return it, use "power".
-  String mainPower = (n >= 10 && v[9].length() > 0) ? v[9] : v[0];
+  String mainPower = v[9].length() > 0 ? v[9] : v[0];
   int mainBr = v[1].toInt();
   if (mainBr > 1) mainSaved = mainBr;  // while the light is not dimmed, remember its brightness
   j += ",\"power\":\"" + mainPower + "\"";
@@ -157,16 +357,15 @@ void handleState() {
   j += ",\"bg_bright\":" + String(v[4].toInt());
   j += ",\"hue\":" + String(v[5].toInt());
   j += ",\"sat\":" + String(v[6].toInt());
-  j += ",\"bg_flow\":\"" + (n >= 8 ? v[7] : String("")) + "\"";  // "1" - an effect is running, "0" - not
-  j += ",\"rgb\":" + String(n >= 9 ? v[8].toInt() : 0);             // current backlight color, needed for "lock color"
+  j += ",\"bg_flow\":\"" + v[7] + "\"";  // "1" - an effect is running, "0" - not
+  j += ",\"rgb\":" + String(v[8].toInt());  // current backlight color, needed for "lock color"
   j += ",\"effect\":\"" + bgEffect + "\"";                          // which effect was started from this board
   j += ",\"flow_ms\":" + String(bgFlowMs);
   j += ",\"fhue\":" + String(bgFlowHue);
   j += ",\"fsat\":" + String(bgFlowSat);
   j += ",\"swing\":" + String(bgFlowSwing);
   j += ",\"main_saved\":" + String(mainSaved);
-  int32_t sleepLeft = (bgEffect == "sleep") ? (int32_t)(sleepEndMs - millis()) / 1000 : 0;  // seconds until it turns off
-  j += ",\"sleep_left\":" + String(sleepLeft > 0 ? sleepLeft : 0);
+  j += ",\"sleep_left\":" + String(sleepLeftS());  // seconds until it turns off
   j += "}";
   server.send(200, "application/json", j);
 }
@@ -213,6 +412,8 @@ void handleSystem() {
   j += ",\"heap_min\":" + String(ESP.getMinFreeHeap());
   j += ",\"sketch\":" + String(ESP.getSketchSize());
   j += ",\"sketch_free\":" + String(ESP.getFreeSketchSpace());  // size of the firmware partition
+  const esp_partition_t *run = esp_ota_get_running_partition();
+  j += ",\"slot\":\"" + String(run ? run->label : "?") + "\"";  // app0 / app1: changes after every update
   j += ",\"uptime\":" + String(millis() / 1000);
   j += ",\"busy\":" + String(busyPct);
   j += ",\"temp\":" + (isnan(temp) ? String("null") : String(temp, 1));
@@ -237,6 +438,56 @@ void handleScenesPost() {
   }
   prefs.putString("scenes", body);
   server.send(200, "application/json", "{\"ok\":true}");
+}
+
+// ---------- Firmware update over Wi-Fi ----------
+// From the page: POST /api/update with the firmware.bin file (multipart). The file goes straight into the free
+// app slot of the flash; if it arrives whole, the board switches to it and reboots. A broken or cut-off file is
+// not switched to: the board keeps running the old firmware.
+//   curl -F "firmware=@.pio/build/esp32-c6-zero/firmware.bin" http://<address>/api/update
+// From PlatformIO: pio run -e ota -t upload (ArduinoOTA, see platformio.ini).
+String otaError;  // empty - so far so good
+
+void handleUpdateUpload() {
+  HTTPUpload &up = server.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    otaError = "";
+    if (accessError()) { otaError = "access"; return; }  // the reply is sent by handleUpdateDone
+    Serial.printf("update: %s\n", up.filename.c_str());
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) otaError = Update.errorString();
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (otaError.length() == 0 && Update.write(up.buf, up.currentSize) != up.currentSize) otaError = Update.errorString();
+  } else if (up.status == UPLOAD_FILE_END) {
+    if (otaError.length() == 0 && !Update.end(true)) otaError = Update.errorString();
+    if (otaError.length() == 0) Serial.printf("update: %u bytes written\n", (unsigned)up.totalSize);
+  } else if (up.status == UPLOAD_FILE_ABORTED) {
+    otaError = "the upload was interrupted";
+  }
+  if (otaError.length() && otaError != "access" && Update.isRunning()) Update.abort();
+}
+
+void handleUpdateDone() {
+  if (!allowed()) return;
+  if (otaError.length() || !Update.isFinished()) {
+    String e = otaError.length() ? otaError : String("no file");
+    Serial.println("update failed: " + e);
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"" + jsonEscape(e) + "\"}");
+    return;
+  }
+  server.send(200, "application/json", "{\"ok\":true}");
+  delay(300);  // let the reply reach the browser
+  ESP.restart();
+}
+
+// ArduinoOTA: upload from PlatformIO over Wi-Fi. It also announces the board as <WIFI_HOSTNAME>.local (mDNS).
+// The password is API_TOKEN, if it is set.
+void setupArduinoOta() {
+  ArduinoOTA.setHostname(WIFI_HOSTNAME);
+  if (API_TOKEN[0]) ArduinoOTA.setPassword(API_TOKEN);
+  ArduinoOTA.onStart([] { Serial.println("ota: start"); });
+  ArduinoOTA.onEnd([] { Serial.println("ota: done, rebooting"); });
+  ArduinoOTA.onError([](ota_error_t e) { Serial.printf("ota: error %u\n", (unsigned)e); });
+  ArduinoOTA.begin();
 }
 
 void handleReboot() {
@@ -378,7 +629,10 @@ String getA(const char *key) {
 
 // Applies the parameters to the lamp and returns true if all commands succeeded. The parameters come from
 // the request (/api/set?...) or, for a scene by name, from argOverlay
+bool lastSetSilent = false;  // the last applySet failed because the lamp did not reply (not because it refused a command)
+
 bool applySet() {
+  propsAt = 0;  // the lamp state is about to change: the next /api/state asks the lamp
   bool allOk = true;
   bool lampSilent = false;  // the lamp did not reply at all: no point trying the remaining commands
   auto run = [&](const String &method, const String &params) {
@@ -391,9 +645,8 @@ bool applySet() {
   if (hasA("power")) {
     run("set_power", String("[\"") + (getA("power") == "on" ? "on" : "off") + "\",\"smooth\",300]");
   }
-  // The lamp turns both lights off at once (power=off). To turn off only the main light the page sends
-  // power=off together with the backlight parameters: the commands run in this order, so the backlight is
-  // set again right after. main=dim dims the main light to the minimum, main=restore returns the brightness.
+  // power=on|off acts on the main light only: the backlight, its effect and its sleep timer keep running
+  // (checked on the lamp). main=dim dims the main light to the minimum, main=restore returns the brightness.
   if (hasA("main")) {
     if (getA("main") == "dim") {
       int saved = getA("main_save").toInt();
@@ -539,12 +792,49 @@ bool applySet() {
     run("bg_set_hsv", "[" + String(hue) + "," + String(sat) + ",\"smooth\",150]");
   }
 
+  lastSetSilent = lampSilent;
   return allOk;
 }
 
 void handleSet() {
   bool ok = applySet();
-  server.send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
+  // "no reply" - the lamp is silent (no connection, or its command limit); "refused" - it answered with an error,
+  // for example a brightness command while that light is off
+  server.send(200, "application/json", ok ? "{\"ok\":true}"
+              : lastSetSilent ? "{\"ok\":false,\"error\":\"no reply\"}" : "{\"ok\":false,\"error\":\"refused\"}");
+}
+
+// Applies the given parameters as if they came in /api/set (scenes by name, the panel)
+bool runSet(const std::map<String, String> &args) {
+  argOverlay = args;
+  useOverlay = true;
+  bool ok = applySet();
+  useOverlay = false;
+  argOverlay.clear();
+  return ok;
+}
+
+// ---------- For the panel (panel.cpp) ----------
+
+void lampView(LampView &v) {
+  v.known = props[0].length() > 0;
+  v.silent = lampSilentAt != 0;
+  v.mainOn = (props[9].length() ? props[9] : props[0]) == "on";  // see handleState about "power"
+  v.bright = props[1].toInt();
+  v.bgOn = props[3] == "on";
+  v.flowing = props[7] == "1";
+  v.hue = props[5].toInt();
+  v.sat = props[6].length() ? props[6].toInt() : 100;
+  v.effect = bgEffect;
+  v.sleepLeftS = sleepLeftS();
+}
+
+// After a command the board does not take the lamp's notifications until the next get_prop (see onProps),
+// so the panel writes down what the command did, and the next get_prop corrects it if needed
+void assumeProp(const char *name, const String &value) {
+  for (int i = 0; i < PROP_N; i++) {
+    if (strcmp(PROP_NAMES[i], name) == 0) props[i] = value;
+  }
 }
 
 // Extracts a number and a string from a scene record by field name
@@ -588,26 +878,23 @@ void handleScene() {
   // The effect's properties (one-shot, color from the sliders, brightness swing) come from the FLOW_DEFS table,
   // so a new effect does not have to be added here.
   const FlowDef *def = findFlow(e);
-  argOverlay.clear();
-  argOverlay["bg_bright"] = String(br);
+  std::map<String, String> a;
+  a["bg_bright"] = String(br);
   if (e == "off" || e.length() == 0) {
-    argOverlay["bg_power"] = "on";
-    argOverlay["hue"] = String(hue);
-    argOverlay["sat"] = String(sat);
+    a["bg_power"] = "on";
+    a["hue"] = String(hue);
+    a["sat"] = String(sat);
   } else {
     bool timed = def && def->once;
-    argOverlay["bg_flow"] = (e == "rainbow") ? String("on") : e;
-    argOverlay["flow_ms"] = String(timed ? fm * 60000L : fs * 1000L);
+    a["bg_flow"] = (e == "rainbow") ? String("on") : e;
+    a["flow_ms"] = String(timed ? fm * 60000L : fs * 1000L);
     if (e == "wave" || (def && def->useColor)) {
-      argOverlay["hue"] = String(hue);
-      argOverlay["sat"] = String(sat);
+      a["hue"] = String(hue);
+      a["sat"] = String(sat);
     }
-    if (e == "rainbow" || (def && def->swing)) argOverlay["swing"] = String(w);
+    if (e == "rainbow" || (def && def->swing)) a["swing"] = String(w);
   }
-  useOverlay = true;
-  bool ok = applySet();
-  useOverlay = false;
-  argOverlay.clear();
+  bool ok = runSet(a);
   server.send(200, "application/json", String("{\"ok\":") + (ok ? "true" : "false") + ",\"scene\":\"" + jsonEscape(name) + "\"}");
 }
 
@@ -661,6 +948,7 @@ void setup() {
   Serial.println("\nstart");
 
   prefs.begin("lamp", false);  // memory for scenes
+  panelBegin();  // encoder and screen (panel.h); the screen shows "connecting" while Wi-Fi connects
   connectWifi();
   if (WiFi.status() == WL_CONNECTED) {
     Serial.print("Page: http://");
@@ -671,21 +959,34 @@ void setup() {
     Serial.println("Wi-Fi did not connect, check config.h");
   }
 
+  server.collectHeaders(COLLECT_HEADERS, 3);
+  server.enableDelay(false);  // the pause is in loop(), outside the load measurement
   server.on("/", HTTP_GET, handleRoot);
-  server.on("/api/state", HTTP_GET, handleState);
-  server.on("/api/set", HTTP_GET, handleSet);
-  server.on("/api/system", HTTP_GET, handleSystem);
-  server.on("/api/scene", HTTP_GET, handleScene);
-  server.on("/api/scenes", HTTP_GET, handleScenesGet);
-  server.on("/api/scenes", HTTP_POST, handleScenesPost);
-  server.on("/api/reboot", HTTP_POST, handleReboot);
+  server.on("/manifest.webmanifest", HTTP_GET, handleManifest);
+  server.on("/icon-192.png", HTTP_GET, [] { sendIcon(ICON_192, ICON_192_LEN); });
+  server.on("/icon-512.png", HTTP_GET, [] { sendIcon(ICON_512, ICON_512_LEN); });
+  server.on("/apple-touch-icon.png", HTTP_GET, [] { sendIcon(ICON_192, ICON_192_LEN); });  // iOS asks for it by this name
+  server.on("/favicon.ico", HTTP_GET, [] { sendIcon(ICON_192, ICON_192_LEN); });
+  api("/api/state", HTTP_GET, handleState);
+  api("/api/set", HTTP_GET, handleSet);
+  api("/api/system", HTTP_GET, handleSystem);
+  api("/api/scene", HTTP_GET, handleScene);
+  api("/api/scenes", HTTP_GET, handleScenesGet);
+  api("/api/scenes", HTTP_POST, handleScenesPost);
+  api("/api/reboot", HTTP_POST, handleReboot);
+  server.on("/api/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);  // the access check is inside
   server.begin();
+  setupArduinoOta();
 }
 
 void loop() {
   uint32_t t0 = micros();
   server.handleClient();
+  ArduinoOTA.handle();
+  lampPoll();
+  panelLoop();
   busyUs += micros() - t0;
+  delay(1);  // give the time to Wi-Fi; not counted as load
   if (millis() - busyWindowStart >= 10000) {
     uint32_t pct = busyUs / ((millis() - busyWindowStart) * 10UL);  // microseconds to percent of the window
     busyPct = pct > 100 ? 100 : pct;
