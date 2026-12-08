@@ -4,6 +4,7 @@
 #if BATT_ENABLED
 
 #include <esp_sleep.h>
+#include <esp_system.h>
 #include <driver/rtc_io.h>
 #include <driver/usb_serial_jtag.h>
 #include "panel.h"  // ENC_PIN_SW: the encoder button wakes the board
@@ -30,7 +31,7 @@ const int16_t CURVE[][2] = {
 float keptMv = 0;   // smoothed voltage; 0 - no cell at the last measurement
 bool charging = false;
 uint32_t lowSince = 0;  // when the cell went below BATT_SLEEP_MV; 0 - it is not
-bool emptyAtStart = false;
+bool emptyAtStart = false;  // the board started with an empty cell: it sleeps right from setup()
 
 // The board's USB is connected to a computer (a charger without data is not seen): then it does not sleep
 bool onUsb() { return usb_serial_jtag_is_connected(); }
@@ -63,7 +64,7 @@ void measure() {
   charging = digitalRead(BATT_CHRG_PIN) == LOW;
 #endif
   bool low = BATT_SLEEP_MV > 0 && keptMv > 0 && keptMv < BATT_SLEEP_MV && !charging && !onUsb();
-  if (!low) lowSince = 0, emptyAtStart = false;
+  if (!low) lowSince = 0;
   else if (!lowSince) lowSince = millis() | 1;
 }
 
@@ -83,12 +84,19 @@ void batteryBegin() {
   pinMode(BATT_CHRG_PIN, INPUT_PULLUP);  // CHRG is an open drain: it pulls the line low while charging
 #endif
   measure();
-  // Switched on (or woken by the button) with an empty cell? By the voltage only: right after a reset the USB
-  // detector still says "connected", so it is asked after USB_SETTLE_MS
-  if (BATT_SLEEP_MV > 0 && keptMv > 0 && keptMv < BATT_SLEEP_MV && !charging) {
+  // Started with an empty cell (switched on, or woken by the button)? Also after a brown-out reset with a weak
+  // cell: at rest, before Wi-Fi, it may read above BATT_SLEEP_MV, but Wi-Fi pulls it down and the board resets
+  // again before EMPTY_HOLD_MS - over and over. Decided by the voltage first: right after a reset the USB
+  // detector still says "connected", so it is asked after USB_SETTLE_MS.
+  bool brownout = esp_reset_reason() == ESP_RST_BROWNOUT;
+  auto emptyNow = [&] {
+    return BATT_SLEEP_MV > 0 && keptMv > 0 && !charging &&
+           (keptMv < BATT_SLEEP_MV || (brownout && keptMv < BATT_WAKE_MV));
+  };
+  if (emptyNow()) {
     settleUsb();
     measure();
-    emptyAtStart = lowSince != 0;
+    emptyAtStart = emptyNow() && !onUsb();
   }
 }
 
@@ -100,7 +108,7 @@ bool batteryWokeStillLow() {
 }
 
 bool batteryEmpty() {
-  return lowSince && (emptyAtStart || millis() - lowSince >= EMPTY_HOLD_MS);
+  return emptyAtStart || (lowSince && millis() - lowSince >= EMPTY_HOLD_MS);
 }
 
 void batterySleep() {

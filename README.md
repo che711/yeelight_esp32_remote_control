@@ -193,6 +193,8 @@ Why it is wired this way:
 - **The divider is after the switch:** with the switch off it takes nothing from the cell. The board then shows "no cell, or the switch is off".
 - 100 kΩ + 100 kΩ halve the voltage: 4.2 V becomes 2.1 V on the pin, the ADC measures up to ~3.1 V. A 100 nF capacitor from GPIO3 to GND (optional) makes the readings steadier.
 
+**Check the divider before setting `BATT_ENABLED 1`:** with the cell in and the switch on, a multimeter between GPIO3 and GND shows half the cell's voltage (1.6-2.1 V); with the switch off, 0 V. Without the divider GPIO3 is not connected to anything, the board reads a random voltage on it, may take it for an empty cell and go to sleep.
+
 **Charging:** plug a USB cable into the TP4056's port. The red LED is on while it charges, the blue (or green) one when the cell is full. The module charges with 1 A, which suits an 18650. The board may stay on while charging.
 
 **Charging indicator (optional):** the board shows "charging" when it sees the TP4056's `CHRG` pin pulled low. The module has no pad for it: solder a thin wire to pin 7 of the TP4056 chip (counting from the dot; this pin also goes to the red LED) and connect it to a free board pin, for example GPIO20, then set `BATT_CHRG_PIN 20`. Without it the charge level is still shown.
@@ -204,6 +206,8 @@ Why it is wired this way:
 - every 10 minutes the board wakes for about a second and measures the cell. Once it is above 3.6 V (the cell was charged), the board starts as usual by itself;
 - a press of the encoder button starts the board at once. If the cell is still below 3.35 V, it shows "Battery empty" and sleeps again;
 - turning the switch off and on starts it too.
+
+If the board resets because the voltage sagged (a weak cell under the Wi-Fi load) and the cell is below 3.6 V at rest, it goes to sleep at once too, instead of restarting over and over.
 
 The board does not sleep while its USB is connected to a computer (it then runs from USB), and while the TP4056 charges if `BATT_CHRG_PIN` is wired. A USB charger without data in the board's port is not seen as USB. In deep sleep the board still draws around a milliamp (its RGB LED and regulator), so do not leave an empty cell in it for weeks: the protection cuts it off at ~2.5 V, but a cell kept that low loses capacity.
 
