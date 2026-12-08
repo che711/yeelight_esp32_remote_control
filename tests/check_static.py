@@ -10,10 +10,10 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-errors = []
+errors: list[str] = []
 
 
-def fail(text):
+def fail(text: str) -> None:
     errors.append(text)
     print("ERROR:", text)
 
