@@ -351,6 +351,18 @@ void panelBegin() {
   oled.sendBuffer();
 }
 
+void panelGoodbye(const char *line1, const char *line2) {
+  if (!screenFound) return;
+  oled.setPowerSave(0);
+  oled.clearBuffer();
+  oled.setFont(u8g2_font_7x13B_tr);
+  oled.drawStr(0, 24, line1);
+  oled.drawStr(0, 40, line2);
+  oled.sendBuffer();
+  delay(3000);
+  oled.setPowerSave(1);  // a lit OLED would keep drawing current in deep sleep
+}
+
 void panelLoop() {
   handleButton();
   handleKnob();
@@ -367,5 +379,6 @@ void panelLoop() {
 void panelBegin() {}
 void panelLoop() {}
 bool panelScreenFound() { return false; }
+void panelGoodbye(const char *, const char *) {}
 
 #endif

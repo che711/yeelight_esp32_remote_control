@@ -51,6 +51,7 @@
 void panelBegin();             // from setup(), before Wi-Fi: the screen shows that the board is connecting
 void panelLoop();              // from loop()
 bool panelScreenFound();       // the screen answered on I2C at start
+void panelGoodbye(const char *line1, const char *line2);  // shows a message for 3 s, then turns the screen off
 
 // ---- What the panel takes from main.cpp ----
 

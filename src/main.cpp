@@ -951,7 +951,22 @@ void connectWifi() {
 
 // ---------- setup / loop ----------
 
+// The cell is empty: the board sleeps so it does not run the cell down (battery.h)
+void sleepForBattery() {
+  BatteryView bv;
+  batteryView(bv);
+  Serial.printf("battery empty (%.2f V): deep sleep, a check every %d min\n", bv.mv / 1000.0f, BATT_CHECK_MIN);
+  Serial.flush();
+  panelGoodbye("Battery empty", "charge it");
+  batterySleep();
+}
+
 void setup() {
+  // First of all: a check wake-up from deep sleep with a cell that is still empty goes back to sleep at once,
+  // without Wi-Fi and the screen
+  batteryBegin();
+  if (batteryWokeStillLow()) batterySleep();
+
   Serial.begin(115200);
   // After a restart the board's USB port does not appear right away: wait for the monitor for up to 8 seconds
   uint32_t t0 = millis();
@@ -960,8 +975,8 @@ void setup() {
   Serial.println("\nstart");
 
   prefs.begin("lamp", false);  // memory for scenes
-  batteryBegin();  // before the panel: the screen shows the charge from the first frame
   panelBegin();  // encoder and screen (panel.h); the screen shows "connecting" while Wi-Fi connects
+  if (batteryEmpty()) sleepForBattery();  // switched on (or woken by the button) with an empty cell
   connectWifi();
   if (WiFi.status() == WL_CONNECTED) {
     Serial.print("Page: http://");
@@ -999,6 +1014,7 @@ void loop() {
   lampPoll();
   panelLoop();
   batteryLoop();
+  if (batteryEmpty()) sleepForBattery();
   busyUs += micros() - t0;
   delay(1);  // give the time to Wi-Fi; not counted as load
   if (millis() - busyWindowStart >= 10000) {

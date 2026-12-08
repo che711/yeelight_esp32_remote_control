@@ -199,6 +199,14 @@ Why it is wired this way:
 
 **How long a cell lasts:** the board keeps Wi-Fi on all the time, so it is days, not weeks. An ESP32 on Wi-Fi usually draws 50-100 mA, so a 3000 mAh cell lasts about 30-60 hours (not measured on this board). The screen turns off by itself (`SCREEN_SLEEP_S`), which helps a little.
 
+**When the cell is empty** (below 3.35 V for 30 s), the screen shows "Battery empty / charge it" for 3 s and the board goes to deep sleep: Wi-Fi, the page and the encoder stop. This keeps the cell from running down to the protection's cut-off, and the board from restarting again and again on a sagging voltage. In deep sleep:
+
+- every 10 minutes the board wakes for about a second and measures the cell. Once it is above 3.6 V (the cell was charged), the board starts as usual by itself;
+- a press of the encoder button starts the board at once. If the cell is still below 3.35 V, it shows "Battery empty" and sleeps again;
+- turning the switch off and on starts it too.
+
+The board does not sleep while its USB is connected to a computer (it then runs from USB), and while the TP4056 charges if `BATT_CHRG_PIN` is wired. A USB charger without data in the board's port is not seen as USB. In deep sleep the board still draws around a milliamp (its RGB LED and regulator), so do not leave an empty cell in it for weeks: the protection cuts it off at ~2.5 V, but a cell kept that low loses capacity.
+
 ### Settings in `config.h`
 
 Defaults are in `src/battery.h`. Without `BATT_ENABLED 1` the board measures nothing and the page does not show the Battery row.
@@ -208,7 +216,12 @@ Defaults are in `src/battery.h`. Without `BATT_ENABLED 1` the board measures not
 #define BATT_PIN      3      // the middle of the divider; an ADC1 pin (GPIO0-GPIO6)
 #define BATT_SCALE    2.0f   // (R1 + R2) / R2 of the divider
 #define BATT_CHRG_PIN -1     // the TP4056 CHRG pin; -1 - not wired
+#define BATT_SLEEP_MV  3350  // below this for 30 s - deep sleep; 0 - never sleep
+#define BATT_WAKE_MV   3600  // from deep sleep the board starts by itself only above this
+#define BATT_CHECK_MIN 10    // in deep sleep the cell is measured this often, minutes
 ```
+
+The encoder button wakes the board only on GPIO0-GPIO7 (`ENC_PIN_SW`, GPIO2 by default): other pins cannot wake the ESP32-C6 from deep sleep.
 
 **Calibration:** measure the cell with a multimeter (switch on) and compare it with the voltage in the System block. If they differ, set `BATT_SCALE` to `2.0 * <multimeter> / <page>`. Resistors have a tolerance of 1-5%, so a difference of a few hundredths of a volt is normal.
 
