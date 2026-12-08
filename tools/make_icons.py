@@ -12,15 +12,20 @@ from PIL import Image, ImageDraw, ImageFilter
 ROOT = Path(__file__).resolve().parent.parent
 S = 512  # drawn at this size, smaller icons are scaled down
 
-
-def lerp(a, b, t):
-    return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+Color = tuple[int, int, int]
 
 
-def draw():
+def lerp(a: Color, b: Color, t: float) -> Color:
+    """The color a share t of the way from a to b."""
+    return (round(a[0] + (b[0] - a[0]) * t), round(a[1] + (b[1] - a[1]) * t), round(a[2] + (b[2] - a[2]) * t))
+
+
+def draw() -> Image.Image:
     img = Image.new("RGB", (S, S))
     px = img.load()
-    top, bottom = (34, 30, 74), (11, 12, 32)  # the page background colors
+    assert px is not None  # load() of a new in-memory image always gives the pixels
+    top: Color = (34, 30, 74)      # the page background colors
+    bottom: Color = (11, 12, 32)
     for y in range(S):
         c = lerp(top, bottom, y / (S - 1))
         for x in range(S):
@@ -29,7 +34,8 @@ def draw():
     # The glow under the bar: magenta -> violet -> cyan across, fading downward
     glow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     gp = glow.load()
-    stops = [(255, 60, 200), (140, 90, 255), (40, 200, 255)]
+    assert gp is not None
+    stops: list[Color] = [(255, 60, 200), (140, 90, 255), (40, 200, 255)]
     bar_y, x0, x1 = 176, 96, 416
     for y in range(bar_y, 440):
         fade = (1 - (y - bar_y) / (440 - bar_y)) ** 1.6
@@ -53,14 +59,15 @@ def draw():
     return img
 
 
-def png(img, size):
+def png(img: Image.Image, size: int) -> bytes:
     out = io.BytesIO()
-    small = img.resize((size, size), Image.LANCZOS)
+    # Pillow's own signature of resize() mentions numpy arrays; without numpy installed their type is unknown
+    small = img.resize((size, size), Image.Resampling.LANCZOS)  # pyright: ignore[reportUnknownMemberType]
     small.save(out, "PNG", optimize=True)
     return out.getvalue()
 
 
-def c_array(name, data):
+def c_array(name: str, data: bytes) -> str:
     lines = [", ".join("0x%02x" % b for b in data[i:i + 20]) for i in range(0, len(data), 20)]
     return "const uint8_t %s[] PROGMEM = {\n  %s\n};\nconst size_t %s_LEN = %d;\n" % (
         name, ",\n  ".join(lines), name, len(data))

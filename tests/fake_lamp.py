@@ -16,6 +16,10 @@ import socket
 import socketserver
 import threading
 import time
+from typing import Any
+
+# A command's params as the board sends them: a JSON array of strings and numbers
+Params = list[Any]
 
 MIN_GAP_S = 0.25       # the board waits 0.3 s; the other 0.05 s is for network delays
 RATE_LIMIT = 60        # commands per minute
@@ -23,19 +27,19 @@ RATE_WINDOW_S = 59.0   # slightly less than a minute, to avoid false alarms
 
 
 class Command:
-    def __init__(self, t, method, params, raw):
+    def __init__(self, t: float, method: str, params: Params, raw: str) -> None:
         self.t = t
         self.method = method
         self.params = params
         self.raw = raw
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return "%s %s" % (self.method, json.dumps(self.params, ensure_ascii=False))
 
 
-def check_flow(params):
+def check_flow(params: Params) -> list[str]:
     """Checks a bg_set_scene ["cf", count, action, "dur,mode,rgb,bright,..."] chain. Returns a list of errors."""
-    errors = []
+    errors: list[str] = []
     if len(params) != 4:
         return ["cf: expected 4 parameters, got %d" % len(params)]
     _, count, action, flow = params
@@ -66,24 +70,25 @@ def check_flow(params):
 
 
 class FakeLamp:
-    def __init__(self, host="0.0.0.0", port=55443):
+    def __init__(self, host: str = "0.0.0.0", port: int = 55443) -> None:
         self.host = host
         self.port = port
         self.lock = threading.Lock()
-        self.commands = []      # commands since the last clear()
-        self.connections = 0    # connections the board opened since the last clear()
-        self.violations = []    # rule violations since the last clear()
-        self._times = []        # times of all commands in the session, for the rate limit check
-        self._last_t = None
+        self.commands: list[Command] = []   # commands since the last clear()
+        self.connections = 0                # connections the board opened since the last clear()
+        self.violations: list[str] = []     # rule violations since the last clear()
+        self._times: list[float] = []       # times of all commands in the session, for the rate limit check
+        self._last_t: float | None = None
         # Behavior that tests can change
         self.silent = False             # do not reply at all (like a lamp that hit its limit)
         self.bg_scene_keeps_off = False  # the first scene does not turn the backlight on (this happens with a real lamp)
         self.props_before_reply = True   # send a props notification before the reply
+        self.state: dict[str, str] = {}
         self.reset_state()
-        self._server = None
-        self._thread = None
+        self._server: socketserver.ThreadingTCPServer | None = None
+        self._thread: threading.Thread | None = None
 
-    def reset_state(self):
+    def reset_state(self) -> None:
         self.state = {
             "power": "on", "main_power": "on", "bright": "70", "ct": "4000",
             "bg_power": "off", "bg_bright": "50", "bg_hue": "0", "bg_sat": "100",
@@ -92,18 +97,18 @@ class FakeLamp:
 
     # ----- control from tests -----
 
-    def clear(self):
+    def clear(self) -> None:
         with self.lock:
             self.commands = []
             self.violations = []
             self.connections = 0
 
-    def start(self):
+    def start(self) -> None:
         lamp = self
 
         class Handler(socketserver.StreamRequestHandler):
-            def handle(self):
-                lamp._handle(self)
+            def handle(self) -> None:
+                lamp.handle_connection(self)
 
         class Server(socketserver.ThreadingTCPServer):
             allow_reuse_address = True
@@ -113,25 +118,25 @@ class FakeLamp:
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
-    def stop(self):
+    def stop(self) -> None:
         if self._server:
             self._server.shutdown()
             self._server.server_close()
 
-    def methods(self):
+    def methods(self) -> list[str]:
         with self.lock:
             return [c.method for c in self.commands]
 
-    def find(self, method):
+    def find(self, method: str) -> list[Command]:
         with self.lock:
             return [c for c in self.commands if c.method == method]
 
     # ----- connection handling -----
 
-    def _handle(self, h):
+    def handle_connection(self, h: socketserver.StreamRequestHandler) -> None:
         with self.lock:
             self.connections += 1
-        h.request.settimeout(None)  # the connection stays open while the board keeps it
+        h.connection.settimeout(None)  # the connection stays open while the board keeps it
         while True:
             try:
                 line = h.rfile.readline()
@@ -142,12 +147,14 @@ class FakeLamp:
             if not self._command(h, line):
                 return
 
-    def _command(self, h, line):
+    def _command(self, h: socketserver.StreamRequestHandler, line: bytes) -> bool:
         """Handles one command line. Returns False when the connection must be closed."""
         now = time.monotonic()
         try:
-            msg = json.loads(line.decode("utf-8"))
-            cid, method, params = msg["id"], msg["method"], msg["params"]
+            msg: dict[str, Any] = json.loads(line.decode("utf-8"))
+            cid: int = msg["id"]
+            method: str = msg["method"]
+            params: Params = msg["params"]
         except (ValueError, KeyError) as e:
             with self.lock:
                 self.violations.append("cannot parse the command %r: %s" % (line, e))
@@ -171,7 +178,7 @@ class FakeLamp:
             return False
         return True
 
-    def _check_rules(self, now, method, params):
+    def _check_rules(self, now: float, method: str, params: Params) -> None:
         if self._last_t is not None and now - self._last_t < MIN_GAP_S:
             self.violations.append("%.2f s pause before %s (the board must keep at least 0.3 s)" % (now - self._last_t, method))
         self._last_t = now
@@ -185,7 +192,7 @@ class FakeLamp:
 
     # ----- lamp state -----
 
-    def _apply(self, method, params):
+    def _apply(self, method: str, params: Params) -> Params:
         s = self.state
         if method == "get_prop":
             return [s.get(name, "") for name in params]
