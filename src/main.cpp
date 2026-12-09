@@ -5,6 +5,7 @@
 #include <Update.h>
 #include <ArduinoOTA.h>
 #include <esp_ota_ops.h>
+#include <driver/usb_serial_jtag.h>
 #include <map>
 #include "config.h"
 #include "index_html.h"
@@ -15,7 +16,7 @@
 // Firmware version, shown on the page next to the title. Change it with every release
 // (or pass -DFW_VERSION=\"x.y.z\" in build_flags).
 #ifndef FW_VERSION
-#define FW_VERSION "1.6.0"
+#define FW_VERSION "1.7.4"
 #endif
 
 // The password for /api/*: set it in config.h or build_flags; empty - no password
@@ -48,6 +49,10 @@ LampServer server(80);
 Preferences prefs;  // board memory that survives reboots: scenes are stored here
 uint32_t cmdId = 1;
 uint32_t lastWifiTry = 0;
+// Wi-Fi start diagnostics for /api/system: they show why the page appears late after a restart
+uint32_t wifiUpMs = 0;      // board time when the board first got its IP; 0 - not yet
+uint32_t wifiDrops = 0;     // disconnects (and failed connection attempts) since the start
+int wifiReason = 0;         // the reason of the last of them (see onWifiEvent), 0 - none
 
 // Which effect was started on the backlight and with what settings. The lamp only reports
 // "an effect is running or not", but after a page reload the page has to show which one,
@@ -422,6 +427,8 @@ void handleSystem() {
   j += ",\"rssi\":" + String(WiFi.RSSI());
   j += ",\"ip\":\"" + WiFi.localIP().toString() + "\"";
   j += ",\"mac\":\"" + WiFi.macAddress() + "\"";
+  j += ",\"wifi_up_ms\":" + String(wifiUpMs);  // board time when Wi-Fi came up after the start
+  j += ",\"wifi_drops\":" + String(wifiDrops) + ",\"wifi_reason\":" + String(wifiReason);
 #if BATT_ENABLED
   // The battery fields are there only when the board measures a battery (BATT_ENABLED in battery.h)
   BatteryView bv;
@@ -460,6 +467,19 @@ void handleScenesPost() {
 // From PlatformIO: pio run -e ota -t upload (ArduinoOTA, see platformio.ini).
 String otaError;  // empty - so far so good
 
+// Leaves the Wi-Fi network properly (the router gets a "goodbye"). Without it the router keeps the old entry for
+// the board after a restart and does not deliver packets to it: the board had its IP 2.5 s after the start, but
+// the page and even ping reached it only after ~40 s (measured on 2026-12-09).
+void leaveWifi() {
+  WiFi.disconnect(true);
+  delay(200);  // let the frame go out
+}
+
+void restartBoard() {
+  leaveWifi();
+  ESP.restart();
+}
+
 void handleUpdateUpload() {
   HTTPUpload &up = server.upload();
   if (up.status == UPLOAD_FILE_START) {
@@ -488,7 +508,7 @@ void handleUpdateDone() {
   }
   server.send(200, "application/json", "{\"ok\":true}");
   delay(300);  // let the reply reach the browser
-  ESP.restart();
+  restartBoard();
 }
 
 // ArduinoOTA: upload from PlatformIO over Wi-Fi. It also announces the board as <WIFI_HOSTNAME>.local (mDNS).
@@ -497,7 +517,10 @@ void setupArduinoOta() {
   ArduinoOTA.setHostname(WIFI_HOSTNAME);
   if (API_TOKEN[0]) ArduinoOTA.setPassword(API_TOKEN);
   ArduinoOTA.onStart([] { Serial.println("ota: start"); });
-  ArduinoOTA.onEnd([] { Serial.println("ota: done, rebooting"); });
+  ArduinoOTA.onEnd([] {  // PlatformIO has its "OK" already; ArduinoOTA restarts the board right after this
+    Serial.println("ota: done, rebooting");
+    leaveWifi();
+  });
   ArduinoOTA.onError([](ota_error_t e) { Serial.printf("ota: error %u\n", (unsigned)e); });
   ArduinoOTA.begin();
 }
@@ -505,7 +528,7 @@ void setupArduinoOta() {
 void handleReboot() {
   server.send(200, "application/json", "{\"ok\":true}");
   delay(300);  // let the reply reach the browser
-  ESP.restart();
+  restartBoard();
 }
 
 // ---------- Effects from tables ----------
@@ -916,7 +939,11 @@ void handleScene() {
 // 201 - network not found, 205 - connection failure
 void onWifiEvent(arduino_event_id_t event, arduino_event_info_t info) {
   if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
-    Serial.printf("\ndisconnect reason: %d\n", info.wifi_sta_disconnected.reason);
+    wifiDrops++;
+    wifiReason = info.wifi_sta_disconnected.reason;
+    Serial.printf("\ndisconnect reason: %d\n", wifiReason);
+  } else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP && !wifiUpMs) {
+    wifiUpMs = millis() | 1;
   }
 }
 
@@ -951,17 +978,36 @@ void connectWifi() {
 
 // ---------- setup / loop ----------
 
+// The cell is empty: the board sleeps so it does not run the cell down (battery.h)
+void sleepForBattery() {
+  BatteryView bv;
+  batteryView(bv);
+  Serial.printf("battery empty (%.2f V): deep sleep, a check every %d min\n", bv.mv / 1000.0f, BATT_CHECK_MIN);
+  Serial.flush();
+  panelGoodbye("Battery empty", "charge it");
+  leaveWifi();
+  batterySleep();
+}
+
 void setup() {
+  // First of all: a check wake-up from deep sleep with a cell that is still empty goes back to sleep at once,
+  // without Wi-Fi and the screen
+  batteryBegin();
+  if (batteryWokeStillLow()) batterySleep();
+
   Serial.begin(115200);
   // After a restart the board's USB port does not appear right away: wait for the monitor for up to 8 seconds
   uint32_t t0 = millis();
-  while (!Serial && millis() - t0 < 8000) delay(10);
-  delay(500);
+  // Only when a computer is on the USB port: from a charger or the battery the port never comes up, and the
+  // wait only delayed the start by 8.5 s. Right after a reset the USB detector says "connected" for a moment,
+  // so during the first second it is not trusted.
+  while (!Serial && millis() - t0 < 8000 && (millis() < 1000 || usb_serial_jtag_is_connected())) delay(10);
+  if (Serial) delay(500);
   Serial.println("\nstart");
 
   prefs.begin("lamp", false);  // memory for scenes
-  batteryBegin();  // before the panel: the screen shows the charge from the first frame
   panelBegin();  // encoder and screen (panel.h); the screen shows "connecting" while Wi-Fi connects
+  if (batteryEmpty()) sleepForBattery();  // switched on (or woken by the button) with an empty cell
   connectWifi();
   if (WiFi.status() == WL_CONNECTED) {
     Serial.print("Page: http://");
@@ -999,6 +1045,7 @@ void loop() {
   lampPoll();
   panelLoop();
   batteryLoop();
+  if (batteryEmpty()) sleepForBattery();
   busyUs += micros() - t0;
   delay(1);  // give the time to Wi-Fi; not counted as load
   if (millis() - busyWindowStart >= 10000) {

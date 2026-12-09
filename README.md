@@ -6,15 +6,16 @@ The project exists because the original remote was lost. The Yeelight cloud is n
 
 ## Features
 
-- **Quick controls (top block, always visible):** two power tiles (main light and backlight), a "Turn everything off / on" button and one grid with every backlight scheme: Solid, White, color cycling (Rainbow, Warm, Cold, Neon, Pastel) and effects (Wave, Campfire, Candle, Sunset, Sunrise, Storm, Ocean, Lava, Heartbeat, Garland, Police). A scheme button turns the backlight on by itself; the lit scheme is highlighted.
-- **Main light settings (collapsed):** brightness and color temperature; the header shows the current values. The main light and the backlight are switched separately: turning the main light off does not touch the backlight or its effect.
+- **Quick controls (top block, always visible):** two power tiles (main light and backlight) and a "Turn everything off / on" button.
+- **Main light settings (collapsed):** brightness and color temperature; the header shows the current values.
+- **Backlight schemes (open, can be collapsed):** one grid with every backlight scheme: Solid, White, color cycling (Rainbow, Warm, Cold, Neon, Pastel) and effects (Wave, Campfire, Candle, Sunset, Sunrise, Storm, Ocean, Lava, Heartbeat, Garland, Police). A scheme button turns the backlight on by itself; the lit scheme is highlighted, and the collapsed header names it. The main light and the backlight are switched separately: turning the main light off does not touch the backlight or its effect.
 - **Backlight settings (collapsed):** "Lock color" (stops an effect on the current color), effect speed, "Brightness swing" for color cycling, color and saturation. The backlight brightness is always 100%.
 - **Sleep timer:** the backlight fades out over the chosen time (up to 120 minutes on the page, up to 240 through the API).
 - **Scenes:** up to 8 saved backlight settings, stored in the board's memory and kept across reboots.
 - **System block:** firmware version and build date, chip, memory, server load, temperature, Wi-Fi, IP, board reboot. The version is also shown next to the page title.
 - **Terminal API block:** ready-made `curl` commands with a copy button.
 - **Home-screen app:** "Add to Home Screen" on a phone gives the remote its own icon and opens it without the browser bar.
-- **Firmware update over Wi-Fi:** from the System block (pick `firmware.bin`) or from PlatformIO (`pio run -e ota -t upload`).
+- **Firmware update over Wi-Fi:** from the System block (pick `firmware.bin`) or from PlatformIO (`pio run -e ota -t upload`).Also use the command 'pio run -e ota -t upload --upload-port <your_ip_address_here>'
 - **Panel on the board (optional):** a rotary encoder turns the main light brightness and switches everything off with a press; a small screen shows the board's address and the state of both lights. See [Panel: encoder and screen](#panel-encoder-and-screen).
 - **Battery (optional):** the board runs from an 18650 cell charged by a TP4056 module; the screen and the System block show the charge. See [Battery: 18650 and TP4056](#battery-18650-and-tp4056).
 - **Protection:** other web sites cannot switch the lamp through your browser; an optional password (`API_TOKEN`) for the page and the API.
@@ -41,7 +42,7 @@ The effects run on the lamp itself; the board only starts them. At any moment th
    #define LAMP_PORT     55443            // the lamp's control port
    #define WIFI_SSID     "your-network"
    #define WIFI_PASS     "your-password"
-   #define WIFI_HOSTNAME "lamp-remote"    // how the board appears in the router's list and as <name>.local
+   #define WIFI_HOSTNAME "lamp-remote"    // how the board appears in the router's list (and as <name>.local, see below)
    #define API_TOKEN     ""               // optional password for the page and the API, empty - none
    ```
 
@@ -55,7 +56,11 @@ The effects run on the lamp itself; the board only starts them. At any moment th
    pio device monitor           # serial monitor
    ```
 
-4. The monitor prints the board's address: `Page: http://<address>`. Open it in a browser (or `http://<WIFI_HOSTNAME>.local`). The page itself is in English.
+4. The monitor prints the board's address: `Page: http://<address>`; the screen and the System block show it too. Open it in a browser. The page itself is in English.
+
+   Give the board a fixed address in the router (DHCP reservation), so it does not change after the router restarts.
+
+   The board also announces itself as `http://<WIFI_HOSTNAME>.local` (mDNS), but this works only where the network passes mDNS: many routers block it (client isolation, multicast filtering), and on Linux it needs avahi. If the name does not open, use the IP address.
 
 The first flash after the partition table changed (firmware 1.3.0) must go over USB. The scenes are kept: their memory area did not move.
 
@@ -64,7 +69,7 @@ The first flash after the partition table changed (firmware 1.3.0) must go over 
 After that, USB is not needed:
 
 - **From the page:** System block, "Firmware update": pick `.pio/build/esp32-c6-zero/firmware.bin` (or `firmware.bin` from the GitHub Actions artifact) and press Install. Not `firmware.factory.bin`: that is a full flash image for USB.
-- **From PlatformIO:** `pio run -e ota -t upload`. It looks for the board as `lamp.local`; if that does not resolve, add `--upload-port <address>`. With a password: `LAMP_TOKEN=<token> pio run -e ota -t upload`.
+- **From PlatformIO:** `pio run -e ota -t upload`. The board's address is `upload_port` in the `[env:ota]` section of `platformio.ini`: put your board's IP there, or add `--upload-port <address>` to the command. With a password: `LAMP_TOKEN=<token> pio run -e ota -t upload`.
 - **From a terminal:** `curl -F "firmware=@.pio/build/esp32-c6-zero/firmware.bin" <address>/api/update` (plus `-H "X-Token: <token>"` with a password).
 
 A file that arrives broken or cut off is not switched to: the board keeps running the old firmware. The System block shows which slot is running (`app0` / `app1`): it changes after every update.
@@ -85,7 +90,7 @@ The board works without them; if they are connected, the lamp can be controlled 
 | Short press | Everything off. If everything is already off: both lights on (main light at its last brightness), like "Turn everything off / on" on the page. |
 | Long press (0.7 s) | Backlight on / off. |
 
-The screen shows the board's address (open it in a browser), the battery charge in the top right corner (if a battery is measured), the main light (`off` or brightness with a bar), the backlight (`off`, `color`, the effect's name or the sleep timer) and a status line: `<WIFI_HOSTNAME>.local`, `lamp: no reply`, `no Wi-Fi` or what the last press did. While the knob turns, the screen shows the brightness in large digits.
+The screen shows the board's address (open it in a browser), the battery charge in the top right corner (if a battery is measured), the main light (`off` or brightness with a bar), the backlight (`off`, `color`, the effect's name or the sleep timer) and a status line: `lamp: ok`, `lamp: no reply`, `lamp: waiting`, `no Wi-Fi` or what the last press did. While the knob turns, the screen shows the brightness in large digits.
 
 The screen turns off 30 s after the last turn or press, so the picture does not burn into the OLED. Any turn or press turns it on again and acts at once. While the screen is off the panel sends the lamp nothing; while it is on, it reads the lamp's state when the kept one is older than 30 s, like an open page.
 
@@ -193,11 +198,23 @@ Why it is wired this way:
 - **The divider is after the switch:** with the switch off it takes nothing from the cell. The board then shows "no cell, or the switch is off".
 - 100 kΩ + 100 kΩ halve the voltage: 4.2 V becomes 2.1 V on the pin, the ADC measures up to ~3.1 V. A 100 nF capacitor from GPIO3 to GND (optional) makes the readings steadier.
 
+**Check the divider before setting `BATT_ENABLED 1`:** with the cell in and the switch on, a multimeter between GPIO3 and GND shows half the cell's voltage (1.6-2.1 V); with the switch off, 0 V. Without the divider GPIO3 is not connected to anything, the board reads a random voltage on it, may take it for an empty cell and go to sleep.
+
 **Charging:** plug a USB cable into the TP4056's port. The red LED is on while it charges, the blue (or green) one when the cell is full. The module charges with 1 A, which suits an 18650. The board may stay on while charging.
 
 **Charging indicator (optional):** the board shows "charging" when it sees the TP4056's `CHRG` pin pulled low. The module has no pad for it: solder a thin wire to pin 7 of the TP4056 chip (counting from the dot; this pin also goes to the red LED) and connect it to a free board pin, for example GPIO20, then set `BATT_CHRG_PIN 20`. Without it the charge level is still shown.
 
 **How long a cell lasts:** the board keeps Wi-Fi on all the time, so it is days, not weeks. An ESP32 on Wi-Fi usually draws 50-100 mA, so a 3000 mAh cell lasts about 30-60 hours (not measured on this board). The screen turns off by itself (`SCREEN_SLEEP_S`), which helps a little.
+
+**When the cell is empty** (below 3.35 V for 30 s), the screen shows "Battery empty / charge it" for 3 s and the board goes to deep sleep: Wi-Fi, the page and the encoder stop. This keeps the cell from running down to the protection's cut-off, and the board from restarting again and again on a sagging voltage. In deep sleep:
+
+- every 10 minutes the board wakes for about a second and measures the cell. Once it is above 3.6 V (the cell was charged), the board starts as usual by itself;
+- a press of the encoder button starts the board at once. If the cell is still below 3.35 V, it shows "Battery empty" and sleeps again;
+- turning the switch off and on starts it too.
+
+If the board resets because the voltage sagged (a weak cell under the Wi-Fi load) and the cell is below 3.6 V at rest, it goes to sleep at once too, instead of restarting over and over.
+
+The board does not sleep while its USB is connected to a computer (it then runs from USB), and while the TP4056 charges if `BATT_CHRG_PIN` is wired. A USB charger without data in the board's port is not seen as USB. In deep sleep the board still draws around a milliamp (its RGB LED and regulator), so do not leave an empty cell in it for weeks: the protection cuts it off at ~2.5 V, but a cell kept that low loses capacity.
 
 ### Settings in `config.h`
 
@@ -208,7 +225,12 @@ Defaults are in `src/battery.h`. Without `BATT_ENABLED 1` the board measures not
 #define BATT_PIN      3      // the middle of the divider; an ADC1 pin (GPIO0-GPIO6)
 #define BATT_SCALE    2.0f   // (R1 + R2) / R2 of the divider
 #define BATT_CHRG_PIN -1     // the TP4056 CHRG pin; -1 - not wired
+#define BATT_SLEEP_MV  3350  // below this for 30 s - deep sleep; 0 - never sleep
+#define BATT_WAKE_MV   3600  // from deep sleep the board starts by itself only above this
+#define BATT_CHECK_MIN 10    // in deep sleep the cell is measured this often, minutes
 ```
+
+The encoder button wakes the board only on GPIO0-GPIO7 (`ENC_PIN_SW`, GPIO2 by default): other pins cannot wake the ESP32-C6 from deep sleep.
 
 **Calibration:** measure the cell with a multimeter (switch on) and compare it with the voltage in the System block. If they differ, set `BATT_SCALE` to `2.0 * <multimeter> / <page>`. Resistors have a tolerance of 1-5%, so a difference of a few hundredths of a volt is normal.
 

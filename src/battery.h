@@ -1,6 +1,7 @@
 // Battery power: an 18650 cell with a TP4056 charger module (the one with protection: pads B+ B- OUT+ OUT-).
 // The board measures the cell's voltage through a resistor divider on an ADC pin and turns it into a
 // charge level. If the TP4056's CHRG pin is wired to the board, it also shows that the cell is charging.
+// When the cell is empty the board goes to deep sleep, so it does not run the cell down to the protection's cut-off.
 // The wiring is in README.md, "Battery: 18650 and TP4056".
 #pragma once
 #include <Arduino.h>
@@ -19,6 +20,15 @@
 #ifndef BATT_CHRG_PIN
 #define BATT_CHRG_PIN -1     // the TP4056 CHRG pin (low while charging); -1 - not wired
 #endif
+#ifndef BATT_SLEEP_MV
+#define BATT_SLEEP_MV 3350   // below this for 30 s the board goes to deep sleep; 0 - never
+#endif
+#ifndef BATT_WAKE_MV
+#define BATT_WAKE_MV 3600    // from deep sleep the board starts again only above this: the cell was charged
+#endif
+#ifndef BATT_CHECK_MIN
+#define BATT_CHECK_MIN 10    // in deep sleep the board wakes up this often for a moment to measure the cell
+#endif
 
 struct BatteryView {
   bool present;    // a cell is measured (the voltage is above 2.5 V; lower - no cell or the switch is off)
@@ -30,3 +40,7 @@ struct BatteryView {
 void batteryBegin();               // from setup()
 void batteryLoop();                // from loop(): measures once a second
 void batteryView(BatteryView &b);  // the last measurement
+// Deep sleep:
+bool batteryWokeStillLow();        // a check wake-up from deep sleep and the cell is still not charged
+bool batteryEmpty();               // the cell is empty (and the board is not on USB from a computer): time to sleep
+void batterySleep();               // deep sleep until a check finds the cell charged, or the encoder button is pressed
