@@ -38,7 +38,7 @@ bool onUsb() { return usb_serial_jtag_is_connected(); }
 
 // The encoder button can wake the board: it must be an LP pin (GPIO0-GPIO7 on the ESP32-C6)
 bool buttonWakes() {
-  return PANEL_ENABLED && ((1ULL << ENC_PIN_SW) & SOC_GPIO_DEEP_SLEEP_WAKE_VALID_GPIO_MASK);
+  return PANEL_ENABLED && rtc_gpio_is_valid_gpio((gpio_num_t)ENC_PIN_SW);
 }
 
 int levelOf(int mv) {
@@ -76,7 +76,7 @@ void settleUsb() {
 
 void batteryBegin() {
   // After deep sleep the button pin is still in the low-power IO mode, where the encoder cannot read it
-  if (buttonWakes() && esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_UNDEFINED) {
+  if (buttonWakes() && esp_reset_reason() == ESP_RST_DEEPSLEEP) {
     rtc_gpio_deinit((gpio_num_t)ENC_PIN_SW);
   }
   analogSetPinAttenuation(BATT_PIN, ADC_11db);  // up to ~3.1 V on the pin: 4.2 V / 2 fits
@@ -101,7 +101,7 @@ void batteryBegin() {
 }
 
 bool batteryWokeStillLow() {
-  if (BATT_SLEEP_MV <= 0 || esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER) return false;
+  if (BATT_SLEEP_MV <= 0 || !(esp_sleep_get_wakeup_causes() & BIT(ESP_SLEEP_WAKEUP_TIMER))) return false;
   if (keptMv == 0 || keptMv >= BATT_WAKE_MV || charging) return false;  // no cell: the board is on USB
   settleUsb();
   return !onUsb();
