@@ -6,15 +6,16 @@ The project exists because the original remote was lost. The Yeelight cloud is n
 
 ## Features
 
-- **Quick controls (top block, always visible):** two power tiles (main light and backlight), a "Turn everything off / on" button and one grid with every backlight scheme: Solid, White, color cycling (Rainbow, Warm, Cold, Neon, Pastel) and effects (Wave, Campfire, Candle, Sunset, Sunrise, Storm, Ocean, Lava, Heartbeat, Garland, Police). A scheme button turns the backlight on by itself; the lit scheme is highlighted.
-- **Main light settings (collapsed):** brightness and color temperature; the header shows the current values. The main light and the backlight are switched separately: turning the main light off does not touch the backlight or its effect.
+- **Quick controls (top block, always visible):** two power tiles (main light and backlight) and a "Turn everything off / on" button.
+- **Main light settings (collapsed):** brightness and color temperature; the header shows the current values.
+- **Backlight schemes (open, can be collapsed):** one grid with every backlight scheme: Solid, White, color cycling (Rainbow, Warm, Cold, Neon, Pastel) and effects (Wave, Campfire, Candle, Sunset, Sunrise, Storm, Ocean, Lava, Heartbeat, Garland, Police). A scheme button turns the backlight on by itself; the lit scheme is highlighted, and the collapsed header names it. The main light and the backlight are switched separately: turning the main light off does not touch the backlight or its effect.
 - **Backlight settings (collapsed):** "Lock color" (stops an effect on the current color), effect speed, "Brightness swing" for color cycling, color and saturation. The backlight brightness is always 100%.
 - **Sleep timer:** the backlight fades out over the chosen time (up to 120 minutes on the page, up to 240 through the API).
 - **Scenes:** up to 8 saved backlight settings, stored in the board's memory and kept across reboots.
 - **System block:** firmware version and build date, chip, memory, server load, temperature, Wi-Fi, IP, board reboot. The version is also shown next to the page title.
 - **Terminal API block:** ready-made `curl` commands with a copy button.
 - **Home-screen app:** "Add to Home Screen" on a phone gives the remote its own icon and opens it without the browser bar.
-- **Firmware update over Wi-Fi:** from the System block (pick `firmware.bin`) or from PlatformIO (`pio run -e ota -t upload`).
+- **Firmware update over Wi-Fi:** from the System block (pick `firmware.bin`) or from PlatformIO (`pio run -e ota -t upload`).Also use the command 'pio run -e ota -t upload --upload-port <your_ip_address_here>'
 - **Panel on the board (optional):** a rotary encoder turns the main light brightness and switches everything off with a press; a small screen shows the board's address and the state of both lights. See [Panel: encoder and screen](#panel-encoder-and-screen).
 - **Battery (optional):** the board runs from an 18650 cell charged by a TP4056 module; the screen and the System block show the charge. See [Battery: 18650 and TP4056](#battery-18650-and-tp4056).
 - **Protection:** other web sites cannot switch the lamp through your browser; an optional password (`API_TOKEN`) for the page and the API.
@@ -41,7 +42,7 @@ The effects run on the lamp itself; the board only starts them. At any moment th
    #define LAMP_PORT     55443            // the lamp's control port
    #define WIFI_SSID     "your-network"
    #define WIFI_PASS     "your-password"
-   #define WIFI_HOSTNAME "lamp-remote"    // how the board appears in the router's list and as <name>.local
+   #define WIFI_HOSTNAME "lamp-remote"    // how the board appears in the router's list (and as <name>.local, see below)
    #define API_TOKEN     ""               // optional password for the page and the API, empty - none
    ```
 
@@ -55,7 +56,11 @@ The effects run on the lamp itself; the board only starts them. At any moment th
    pio device monitor           # serial monitor
    ```
 
-4. The monitor prints the board's address: `Page: http://<address>`. Open it in a browser (or `http://<WIFI_HOSTNAME>.local`). The page itself is in English.
+4. The monitor prints the board's address: `Page: http://<address>`; the screen and the System block show it too. Open it in a browser. The page itself is in English.
+
+   Give the board a fixed address in the router (DHCP reservation), so it does not change after the router restarts.
+
+   The board also announces itself as `http://<WIFI_HOSTNAME>.local` (mDNS), but this works only where the network passes mDNS: many routers block it (client isolation, multicast filtering), and on Linux it needs avahi. If the name does not open, use the IP address.
 
 The first flash after the partition table changed (firmware 1.3.0) must go over USB. The scenes are kept: their memory area did not move.
 
@@ -64,7 +69,7 @@ The first flash after the partition table changed (firmware 1.3.0) must go over 
 After that, USB is not needed:
 
 - **From the page:** System block, "Firmware update": pick `.pio/build/esp32-c6-zero/firmware.bin` (or `firmware.bin` from the GitHub Actions artifact) and press Install. Not `firmware.factory.bin`: that is a full flash image for USB.
-- **From PlatformIO:** `pio run -e ota -t upload`. It looks for the board as `lamp.local`; if that does not resolve, add `--upload-port <address>`. With a password: `LAMP_TOKEN=<token> pio run -e ota -t upload`.
+- **From PlatformIO:** `pio run -e ota -t upload`. The board's address is `upload_port` in the `[env:ota]` section of `platformio.ini`: put your board's IP there, or add `--upload-port <address>` to the command. With a password: `LAMP_TOKEN=<token> pio run -e ota -t upload`.
 - **From a terminal:** `curl -F "firmware=@.pio/build/esp32-c6-zero/firmware.bin" <address>/api/update` (plus `-H "X-Token: <token>"` with a password).
 
 A file that arrives broken or cut off is not switched to: the board keeps running the old firmware. The System block shows which slot is running (`app0` / `app1`): it changes after every update.
@@ -85,7 +90,7 @@ The board works without them; if they are connected, the lamp can be controlled 
 | Short press | Everything off. If everything is already off: both lights on (main light at its last brightness), like "Turn everything off / on" on the page. |
 | Long press (0.7 s) | Backlight on / off. |
 
-The screen shows the board's address (open it in a browser), the battery charge in the top right corner (if a battery is measured), the main light (`off` or brightness with a bar), the backlight (`off`, `color`, the effect's name or the sleep timer) and a status line: `<WIFI_HOSTNAME>.local`, `lamp: no reply`, `no Wi-Fi` or what the last press did. While the knob turns, the screen shows the brightness in large digits.
+The screen shows the board's address (open it in a browser), the battery charge in the top right corner (if a battery is measured), the main light (`off` or brightness with a bar), the backlight (`off`, `color`, the effect's name or the sleep timer) and a status line: `lamp: ok`, `lamp: no reply`, `lamp: waiting`, `no Wi-Fi` or what the last press did. While the knob turns, the screen shows the brightness in large digits.
 
 The screen turns off 30 s after the last turn or press, so the picture does not burn into the OLED. Any turn or press turns it on again and acts at once. While the screen is off the panel sends the lamp nothing; while it is on, it reads the lamp's state when the kept one is older than 30 s, like an open page.
 

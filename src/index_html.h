@@ -91,7 +91,7 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
                 font:inherit; font-size:14px; cursor:pointer; transition:box-shadow .2s, border-color .2s; }
   .seg button:active { background:rgba(255,255,255,.2); }
   /* All color schemes in one even grid */
-  .seg.grid { display:grid; grid-template-columns:repeat(3,1fr); margin-top:16px; }
+  .seg.grid { display:grid; grid-template-columns:repeat(3,1fr); margin:0; }
   /* The colored strip at the bottom of a button plays like the effect itself; for the active effect it fills the whole button */
   .seg button[data-v]::after { content:''; position:absolute; z-index:-1; left:0; right:0; bottom:0; height:4px;
         background-image:var(--sw); background-size:250% 100%; background-repeat:no-repeat;
@@ -204,18 +204,13 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
     </form>
   </section>
 
-  <!-- The everyday controls: both lights and every color scheme in one block -->
+  <!-- The everyday controls: both lights on / off -->
   <section class="card" id="sec_quick">
     <div class="pw">
       <button type="button" id="power" class="pwr" data-on="0" disabled><b>Main light</b><small>…</small></button>
       <button type="button" id="bg_power" class="pwr" data-on="0" disabled><b>Backlight</b><small>…</small></button>
     </div>
     <button type="button" id="all_power" class="pwr" disabled>…</button>
-    <!-- Solid and White are here; the color-cycling and effect buttons are added from the EFFECTS table in the script -->
-    <div class="seg grid" id="bg_effect">
-      <button type="button" data-v="off" class="on">Solid</button>
-      <button type="button" id="white">White</button>
-    </div>
   </section>
 
   <details class="card" id="sec_main_cfg" style="--tone:#ffd166">
@@ -224,6 +219,16 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
     <input type="range" id="bright" min="1" max="100" autocomplete="off">
     <div class="row"><span>Color temperature</span><b id="ct_v"></b></div>
     <input type="range" id="ct" min="2700" max="6500" step="100" autocomplete="off">
+  </details>
+
+  <!-- Every backlight color scheme; the header shows the lit one while the block is collapsed -->
+  <details class="card" id="sec_schemes" style="--tone:#5ce1ff" open>
+    <summary>Backlight schemes<span class="hint" id="schemes_hint"></span></summary>
+    <!-- Solid and White are here; the color-cycling and effect buttons are added from the EFFECTS table in the script -->
+    <div class="seg grid" id="bg_effect">
+      <button type="button" data-v="off" class="on">Solid</button>
+      <button type="button" id="white">White</button>
+    </div>
   </details>
 
   <details class="card" id="sec_bg_cfg" style="--tone:var(--glow)">
@@ -476,16 +481,19 @@ function setEffect(v) {
   applyFlowSlider();
 }
 
-// Highlights the scheme that is lit now. A backlight that is off highlights nothing.
-// Without an effect: "White" at saturation 0, otherwise "Solid".
+// Highlights the scheme that is lit now and names it in the block's header. A backlight that is off highlights
+// nothing. Without an effect: "White" at saturation 0, otherwise "Solid".
 function paintSchemes() {
   const lit = isOn('bg_power');
   const white = curEffect === 'off' && +$('sat').value === 0;
+  let name = lit ? '' : 'off';
   $('bg_effect').querySelectorAll('button').forEach(b => {
     const on = lit && (b.id === 'white' ? white : b.dataset.v === curEffect && !(curEffect === 'off' && white));
     b.classList.toggle('on', on);
     b.setAttribute('aria-pressed', on);
+    if (on) name = b.textContent;
   });
+  $('schemes_hint').textContent = name;
 }
 
 // A solid color from the sliders. If the backlight is lit, one command leaves any effect straight into the color;

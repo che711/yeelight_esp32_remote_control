@@ -278,7 +278,7 @@ void drawState() {
   else if (!wifi) status = "no Wi-Fi";
   else if (v.silent) status = "lamp: no reply";
   else if (!v.known) status = "lamp: waiting";
-  else status = WIFI_HOSTNAME ".local";
+  else status = "lamp: ok";  // the address to open is in the top line
   oled.setFont(u8g2_font_6x10_tr);
   oled.drawStr(0, 63, status.c_str());
 }
