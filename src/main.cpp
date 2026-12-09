@@ -10,11 +10,12 @@
 #include "index_html.h"
 #include "icons.h"
 #include "panel.h"
+#include "battery.h"
 
 // Firmware version, shown on the page next to the title. Change it with every release
 // (or pass -DFW_VERSION=\"x.y.z\" in build_flags).
 #ifndef FW_VERSION
-#define FW_VERSION "1.5.0"
+#define FW_VERSION "1.6.0"
 #endif
 
 // The password for /api/*: set it in config.h or build_flags; empty - no password
@@ -421,6 +422,17 @@ void handleSystem() {
   j += ",\"rssi\":" + String(WiFi.RSSI());
   j += ",\"ip\":\"" + WiFi.localIP().toString() + "\"";
   j += ",\"mac\":\"" + WiFi.macAddress() + "\"";
+#if BATT_ENABLED
+  // The battery fields are there only when the board measures a battery (BATT_ENABLED in battery.h)
+  BatteryView bv;
+  batteryView(bv);
+  if (bv.present) {
+    j += ",\"batt_mv\":" + String(bv.mv) + ",\"batt_pct\":" + String(bv.pct);
+    j += String(",\"batt_chg\":") + (BATT_CHRG_PIN < 0 ? "null" : bv.charging ? "true" : "false");
+  } else {
+    j += ",\"batt_mv\":null,\"batt_pct\":null,\"batt_chg\":null";  // no cell, or the switch is off
+  }
+#endif
   j += "}";
   server.send(200, "application/json", j);
 }
@@ -948,6 +960,7 @@ void setup() {
   Serial.println("\nstart");
 
   prefs.begin("lamp", false);  // memory for scenes
+  batteryBegin();  // before the panel: the screen shows the charge from the first frame
   panelBegin();  // encoder and screen (panel.h); the screen shows "connecting" while Wi-Fi connects
   connectWifi();
   if (WiFi.status() == WL_CONNECTED) {
@@ -985,6 +998,7 @@ void loop() {
   ArduinoOTA.handle();
   lampPoll();
   panelLoop();
+  batteryLoop();
   busyUs += micros() - t0;
   delay(1);  // give the time to Wi-Fi; not counted as load
   if (millis() - busyWindowStart >= 10000) {
@@ -999,10 +1013,17 @@ void loop() {
   if (millis() - lastInfo > 10000) {
     lastInfo = millis();
     if (WiFi.status() == WL_CONNECTED) {
-      Serial.printf("Wi-Fi ok, page: http://%s\n", WiFi.localIP().toString().c_str());
+      Serial.printf("Wi-Fi ok, page: http://%s", WiFi.localIP().toString().c_str());
     } else {
-      Serial.printf("Wi-Fi not connected, status %d\n", WiFi.status());
+      Serial.printf("Wi-Fi not connected, status %d", WiFi.status());
     }
+#if BATT_ENABLED
+    BatteryView bv;
+    batteryView(bv);
+    if (bv.present) Serial.printf(", battery %.2f V %d%%%s", bv.mv / 1000.0f, bv.pct, bv.charging ? " charging" : "");
+    else Serial.print(", no battery");
+#endif
+    Serial.println();
   }
 
   if (WiFi.status() != WL_CONNECTED && millis() - lastWifiTry > 20000) {
