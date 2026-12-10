@@ -85,7 +85,7 @@ The Wi-Fi power is limited to 8.5 dBm: on this board the radio does not work at 
 The board works without them; if they are connected, the lamp can be controlled without a phone.
 
 | Action | What it does |
-|---|---|
+| --- | --- |
 | Turn | Main light brightness: 1%, 5%, 10% ... 100% (5% per click). Turning down past 1% turns the main light off, turning up from off turns it on. The backlight is not touched. |
 | Short press | Everything off. If everything is already off: both lights on (main light at its last brightness), like "Turn everything off / on" on the page. |
 | Long press (0.7 s) | Backlight on / off. |
@@ -96,12 +96,12 @@ The screen turns off 30 s after the last turn or press, so the picture does not 
 
 The knob does not send every click: the lamp takes at most 36 commands a minute from the board. While the knob turns, the brightness goes to the lamp at most every 2 s; when it stops, the last value goes after 0.3 s.
 
-### Wiring
+### Panel wiring
 
 Power both modules from **3V3**, not 5V: the encoder module has pull-up resistors to its `+` pin, and 5V on the board's pins damages them.
 
 | Module | Pin | ESP32-C6-Zero |
-|---|---|---|
+| --- | --- | --- |
 | Encoder | `CLK` | GPIO0 |
 | Encoder | `DT` | GPIO1 |
 | Encoder | `SW` | GPIO2 |
@@ -138,7 +138,7 @@ Other pins can be set in `config.h`; GPIO20-22 are free (GPIO3 too, if there is 
 
 GPIO4 and GPIO5 work as normal pins; they matter at reset only in the SDIO slave mode, which this firmware does not use.
 
-### Settings in `config.h`
+### Panel settings in `config.h`
 
 All are optional; the defaults are in `src/panel.h`.
 
@@ -163,7 +163,7 @@ If the screen does not answer at start, the monitor prints `panel: no screen at 
 
 The board can run without a cable: from an 18650 Li-ion cell that a TP4056 module charges over its own USB port. The board measures the cell's voltage and shows the charge on the screen (top right corner) and in the System block of the page.
 
-### Wiring
+### Battery wiring
 
 ```text
                   TP4056 (with protection)
@@ -179,7 +179,7 @@ The board can run without a cable: from an 18650 Li-ion cell that a TP4056 modul
 ```
 
 | From | To |
-|---|---|
+| --- | --- |
 | cell `+` | TP4056 `B+` |
 | cell `-` | TP4056 `B-` |
 | TP4056 `OUT+` | the switch |
@@ -216,7 +216,7 @@ If the board resets because the voltage sagged (a weak cell under the Wi-Fi load
 
 The board does not sleep while its USB is connected to a computer (it then runs from USB), and while the TP4056 charges if `BATT_CHRG_PIN` is wired. A USB charger without data in the board's port is not seen as USB. In deep sleep the board still draws around a milliamp (its RGB LED and regulator), so do not leave an empty cell in it for weeks: the protection cuts it off at ~2.5 V, but a cell kept that low loses capacity.
 
-### Settings in `config.h`
+### Battery settings in `config.h`
 
 Defaults are in `src/battery.h`. Without `BATT_ENABLED 1` the board measures nothing and the page does not show the Battery row.
 
@@ -257,7 +257,7 @@ curl -G "<address>/api/scene" --data-urlencode "name=Evening"     # start a scen
 Parameters can be combined with `&`.
 
 | Parameter | Value |
-|---|---|
+| --- | --- |
 | `power` | `on`, `off`: the main light only (the backlight is `bg_power`; everything off: `power=off&bg_power=off`) |
 | `main` | `dim`, `restore`: dim the main light to 1% or return its brightness (`main_save` remembers the current one) |
 | `bright`, `ct` | main light brightness 1-100, temperature 2700-6500 K |
@@ -274,7 +274,7 @@ Parameters can be combined with `&`.
 ### Other addresses
 
 | Address | What it does |
-|---|---|
+| --- | --- |
 | `GET /` | the remote page |
 | `GET /api/state` | lamp state and the last effect that was started |
 | `GET /api/scene?name=...` | start a saved scene (404 if there is none; names with quotes and slashes are not found) |
