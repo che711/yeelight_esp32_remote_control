@@ -1,0 +1,7 @@
+# the generated CLI scripts and their raw results; build_cad.py writes them on every run
+out/script*.json
+out/build*.json
+# the SolidCraft design (~60 MB) and the plain cover for verify_fea.py: build_cad.py makes them again
+out/*.sc
+out/*.sc.bak
+out/cover_noribs.stl

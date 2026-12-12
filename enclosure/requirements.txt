@@ -1,0 +1,7 @@
+# for all the scripts; build_cad.py also needs solidcraft-cli
+numpy>=1.26
+scipy>=1.11
+pypardiso>=0.4    # direct sparse solver (Intel MKL); without it topopt.py falls back to pyamg (much slower)
+pyamg>=5.0
+trimesh>=4.0      # verify_fea.py: loads the STL and casts rays
+rtree>=1.0        # trimesh needs it for ray casting

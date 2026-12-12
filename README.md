@@ -236,6 +236,84 @@ The encoder button wakes the board only on GPIO0-GPIO7 (`ENC_PIN_SW`, GPIO2 by d
 
 The charge level comes from the voltage and is approximate: under the Wi-Fi load the voltage sags a little, and while the cell charges it reads higher than it is. The monitor prints the voltage every 10 s: `Wi-Fi ok, page: http://..., battery 3.92 V 72%`.
 
+## Enclosure (3D print)
+
+The `enclosure/` folder has a printable case for the board with the panel and the battery: a low cover with a flat top, a base plate that carries the boards and a bare 18650 cell, and the knob. The files to print are in `enclosure/out/`. The case is about 83 × 56 × 24 mm; the knob stands 20 mm above the top.
+
+![The enclosure](enclosure/out/view_front.png)
+
+Inside, the cell lies along the front. The two boards stand behind it with their USB-C sockets in the back wall, so the cables leave away from you: the left opening is for flashing the ESP32, the right one for charging. The screen (left) and the knob (right) sit in one row over the boards: the screen over the ESP32, the encoder over the TP4056.
+
+![Inside](enclosure/out/view_inside.png)
+
+The parts take about 55 g of PLA: the cover 29 g, the base 13 g, the knob 13 g.
+
+![Section through the knob](enclosure/out/view_section.png)
+
+### Enclosure parts
+
+- The printed cover, base and knob (PLA or PETG).
+- A pair of 18650 contact plates: a flat one for `+` and one with a spring for `-`, about 12 × 12 mm with a solder tab (sold as "18650 battery spring contact plate"). A cell with welded solder tabs works too: it lies in the same bay without the plates.
+- 4 brass heat-set inserts, M3 × 5.7 mm with a 4.6 mm knurl. This is the common size (Ruthex, CNC Kitchen and the like). Other inserts need a different hole: set `INSERT_HOLE_D` and `INSERT_DEPTH` in `params.py` to the maker's numbers and rebuild.
+- 4 countersunk M3×8 or M3×10 screws (ISO 10642 / DIN 7991).
+- The nut and washer that come with the encoder.
+- 4 rubber bumpers, 8 mm across.
+- Hot glue for the switch.
+
+### Printing
+
+| Part | Lies on | Supports |
+| --- | --- | --- |
+| `cover.stl` | its flat top | none: the walls, the bosses, the ribs and the screen's guide pins all grow straight up from the top. The top's edge is a 45° chamfer and the switch's rails end in a 45° slope, so nothing overhangs; the USB openings' upper edges are short bridges. |
+| `base.stl` | its flat bottom | none |
+| `knob.stl` | its open bottom | none; the top of the nut recess is a short bridge |
+
+The STL files are already laid on these faces, and `enclosure.3mf` has all three parts laid out. Use 0.2 mm layers and at least 3 perimeters. The 2 mm walls of the cover then print solid.
+
+### Assembly
+
+1. Measure your modules with calipers and compare them with `enclosure/params.py`. Boards of the same name differ by a millimetre or two from seller to seller. Measure the cell's length too: an unprotected cell with a button top is about 65.5 mm (`CELL_LEN`), a protected one 67-70 mm. If yours differ, change the numbers and rebuild (see below).
+2. Inserts: do this first, while the cover is empty. Lay the cover on its top. Set an insert on the hole in each of the 4 bosses and press it in straight with a soldering iron set to about your printing temperature. Let it sink under light pressure and stop when it is flush with the boss or 0.1-0.2 mm below it: an insert that stands proud keeps the base from closing.
+3. Encoder: push it from inside through the hole in the top, its pin header towards the screen, and fix it with its washer and nut on the top. Press the knob onto the shaft: the flat of the shaft goes to the flat of the hole, and the nut hides in the recess under the knob.
+4. Screen: from inside, put the OLED's 4 mounting holes onto the 4 guide pins round the window, glass first and the pin header towards the back wall: the glass drops into its recess behind the window. About 2 mm of each pin sticks out of the board: melt the tips flat with a soldering iron (or put a drop of glue on them) to hold the board. The picture is the right way up with the default `OLED_FLIP 0`.
+5. Switch: put it between the two rails at the right wall with the lever through the slot, and fix it with a drop of hot glue.
+6. Base: solder the wires to the contact plates' tabs and drop the plates into the slots of the end blocks, the flat `+` plate on the right, the spring `-` plate on the left, contacts facing in. Push the cell in against the spring and lay it into the saddles; two pads under the cover's top keep it from lifting once the case is closed. Press the ESP32-C6-Zero into the left seat and the TP4056 into the right one, USB sockets towards the back wall.
+7. Close the case: drive the 4 screws from below through the base into the inserts, and stick the bumpers into the round recesses.
+
+### Rebuilding the model
+
+The design is made by scripts. All the sizes are in `params.py`.
+
+```sh
+cd enclosure
+pip install -r requirements.txt
+python topopt.py                      # topology optimisation, ~1 min: out/topopt.npz
+python ribs.py                        # the ribs from it: out/ribs.json
+python build_cad.py                   # the CAD model and the print files, ~10 min
+python build_cad.py --draft           # quicker: the whole model without the ribs and the pictures
+python build_cad.py --no-ribs         # only the cover without the ribs, for the comparison
+python verify_fea.py out/cover_model.stl out/cover_noribs.stl
+```
+
+`build_cad.py` needs the command-line tool of SolidCraft. It runs `solidcraft-cli` from `PATH`; set `SOLIDCRAFT_CLI` to use another path. It also saves `out/enclosure.sc`, the design with its full history, which opens in SolidCraft (about 17 MB, so it is not in the repository). `out/enclosure.step` (the three parts) and `out/assembly.step` (with the modules' mock-ups) open in any CAD program. `build_cad.py --script-only` writes only the commands, `out/script.json`; run them in an open SolidCraft window (its MCP `batch` tool takes the file) to watch the model being built.
+
+How the shape is made:
+
+- **Shape.** The plan is a superellipse (exponent 8, close to a rounded rectangle) carried by a periodic fit spline, so its curvature is continuous (G2). The solid is the plan extruded up to the flat top, with a 45° chamfer round the top. The inside is the plan offset by the wall, with a chamfer that keeps the wall 2 mm thick under the outer one.
+- **Topology optimisation.** `topopt.py` fills the inside of the cover with 1.5 mm cubes and runs SIMP with a density filter and Heaviside projection. It looks for the stiffest layout of 12% of the volume under five loads: a 25 N press on the knob, a 10 N side push on the knob top along X and along Y, 10 N on the screen's bezel and 40 N from a palm on the front of the top. The screw bosses hold the cover, and the rim is held sideways. The skin and the bosses always stay; the space for the modules is kept empty.
+- **From the result to ribs.** The optimised material is a set of plates under the top: along the encoder's right side between the right screw bosses, behind the encoder, and a post at the back wall between the USB sockets. Over the cell there is room only for a thicker top, which the cell's pads give. `ribs.py` turns the plates into three flat 2 mm ribs. Each rib's lower edge is a spline traced from the optimised material and kept clear of the modules. Flat ribs keep the model a clean B-rep and print predictably. `verify_fea.py` voxelises the cover's STL and runs the same five loads, so the cover with ribs can be compared with the plain shell.
+
+What the ribs give (`verify_fea.py`, PLA E = 3.5 GPa, the mean displacement where the load is applied):
+
+| Load | Plain 2 mm shell, 27 g | With the ribs, 28 g |
+| --- | --- | --- |
+| Knob pressed, 25 N | 158 µm | 80 µm (−49%) |
+| Knob pushed sideways, 10 N | 20-27 µm | 17-19 µm (−16 to −30%) |
+| Screen pressed, 10 N | 46 µm | 35 µm (−25%) |
+| Palm on the front, 40 N | 86 µm | 78 µm (−10%) |
+
+The 1 g of ribs halves how far the top gives under the encoder's push button: they carry the knob's load to the right bosses and the back wall. The screen and the palm area get less from them: no rib fits between the screen and its board or over the cell.
+
 ## Using it from a terminal
 
 Below, `<address>` is the board's address. If `API_TOKEN` is set, add `-H "X-Token: <token>"` (or `&token=<token>`) to every command; the Terminal API block on the page adds it for you.
@@ -348,6 +426,14 @@ The workflow `.github/workflows/ci.yml` runs on every push and pull request:
 │   └── config.h               your Wi-Fi and lamp settings (not committed)
 ├── tools/
 │   └── make_icons.py          draws the icons and writes src/icons.h (needs Pillow)
+├── enclosure/                 the 3D-printed case
+│   ├── params.py              every size of the case and of the modules
+│   ├── shape.py               the shared geometry: the plan, the top profile, where the modules sit
+│   ├── topopt.py              topology optimisation of the cover's inside
+│   ├── ribs.py                turns its result into flat ribs
+│   ├── build_cad.py           the CAD model (SolidCraft) and the print files
+│   ├── verify_fea.py          checks the stiffness of the printed cover
+│   └── out/                   STL, 3MF and STEP files, pictures
 └── tests/
     ├── fake_lamp.py           the fake lamp
     ├── test_api.py            board tests
