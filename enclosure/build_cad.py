@@ -2,20 +2,21 @@
 the parts for printing.
 
   python build_cad.py            the cover with the ribs from out/ribs.json (run topopt.py and ribs.py first)
-  python build_cad.py --no-ribs  the cover without them (for comparison: verify_fea.py)
+  python build_cad.py --draft    the whole model without the ribs and without the pictures: a quick fit check
+  python build_cad.py --no-ribs  only the cover without the ribs (for comparison: verify_fea.py)
 
 Writes to out/:
   enclosure.sc       the SolidCraft design with its history (open it in SolidCraft)
   enclosure.step     cover, base and knob; assembly.step - with the modules' mock-ups
-  cover.stl, base.stl  in model coordinates: they already stand on their print faces (Z = 0)
-  knob.stl           laid on its bottom; enclosure.3mf - all three parts laid on their print faces
-  cover_noribs.stl   (--no-ribs) the cover without the ribs
+  cover.stl, base.stl, knob.stl  laid on their print faces (the cover on its top, the knob on its bottom)
+  enclosure.3mf      all three parts laid on their print faces
+  cover_model.stl    the cover where the model has it (for verify_fea.py); cover_noribs.stl (--no-ribs) the same
+                     without the ribs
   build.json         the replies of every command; *.png - pictures
 
-Surface modelling: the plan is a curvature-continuous superellipse (periodic fit spline), the top is a loft through
-five fit-spline sections (a G2 profile with a flat facet for the screen and a crown across), the solid is the plan
-extruded up to that surface. The inner face is a second loft through the sections offset along their normals, so
-the wall is WALL thick everywhere, the rolling-ball edge blends included (the inner one is TOP_FILLET - WALL).
+The shape: the plan is a curvature-continuous superellipse (periodic fit spline) extruded up to the flat top, with a
+45° chamfer round the top (the cover prints top down, so the edge must not overhang). The inside is the plan offset
+by the wall, with a chamfer that keeps the skin WALL thick under the outer one.
 
 SOLIDCRAFT_CLI may point to the tool; by default `solidcraft-cli` from PATH.
 """
@@ -30,8 +31,6 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
-
-import numpy as np
 
 import params as P
 import shape as S
@@ -86,6 +85,9 @@ class Script:
         else:
             self.c("sketch.rectangle.two_point", p0=p0, p1=p1)
 
+    def poly(self, pts: list[tuple[float, float]]) -> None:
+        self.c("sketch.line", points=[list(p) for p in pts] + [list(pts[0])])
+
 
 def xy_plane(z: float) -> Json:
     return plane((0.0, 0.0, z), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
@@ -96,105 +98,42 @@ def yz_plane(x: float) -> Json:
     return plane((x, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 
 
-def inner_top_z(x: float, y: float) -> float:
-    pts = np.array(S.profile_points(x, P.WALL))
-    return float(np.interp(y, pts[:, 0], pts[:, 1]))
-
-
-def pocket_edge_point() -> Pt3:
-    """A point on the edge where the screen pocket's upper wall meets the top surface."""
-    f = S.screen_frame()
-    lo, hi = 0.0, 5.0
-    for _ in range(60):
-        c = (lo + hi) / 2
-        p = f.at(0.0, P.POCKET_H / 2, c)
-        if p[2] < float(S.top_z(p[0], p[1])):
-            lo = c
-        else:
-            hi = c
-    return f.at(0.0, P.POCKET_H / 2, (lo + hi) / 2)
+def xz_plane(y: float) -> Json:
+    """Sketch x along world X, sketch y along world Z; the normal is -Y."""
+    return plane((0.0, y, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
 
 
 # ---- Cover ----
 
-def top_surface(s: Script, tag: str, offset: float) -> str:
-    """A loft through five sections of the top (offset along the normal for the inner face)."""
-    names: list[str] = []
-    for x in (-P.CROWN_X, -P.CROWN_X / 2, 0.0, P.CROWN_X / 2, P.CROWN_X):
-        n = s.sketch(yz_plane(x), tag)
-        s.c("sketch.spline.fit_point", points=[list(p) for p in S.profile_points(x, offset)])
-        s.done()
-        names.append(n)
-    body = tag + "Surf"
-    s.c("surface.loft", sections=[{"sketch": n, "curves": ["s1"]} for n in names], body_name=body)
-    return body
-
-
-def plan_prism(s: Script, inset: float, z0: float, body: str, to: Pt3 | None = None, height: float = 0.0) -> None:
+def plan_prism(s: Script, inset: float, z0: float, body: str, height: float) -> None:
     n = s.sketch(xy_plane(z0), "Plan")
     s.c("sketch.spline.fit_point", points=[list(p) for p in S.plan_points(inset)], periodic=True)
     s.done()
-    if to is not None:
-        s.c("solid.extrude", sketch=n, to=list(to), body_name=body)
-    else:
-        s.c("solid.extrude", sketch=n, distance=mm(height), body_name=body)
+    s.c("solid.extrude", sketch=n, distance=mm(height), body_name=body)
 
 
 def load_ribs() -> list[Json]:
     path = OUT / "ribs.json"
     if not path.exists():
-        sys.exit("out/ribs.json is missing: run topopt.py and ribs.py first, or build with --no-ribs")
+        sys.exit("out/ribs.json is missing: run topopt.py and ribs.py first, or build with --draft or --no-ribs")
     data: list[Json] = json.loads(path.read_text(encoding="utf-8"))
     return data
 
 
 def cover(s: Script, ribs: list[Json] | None) -> None:
-    top = top_surface(s, "Top", 0.0)
-    top_in = top_surface(s, "TopIn", P.WALL)
-    plan_prism(s, 0.0, 0.0, "Outer", to=(0.0, 0.0, float(S.top_z(0.0, 0.0))))
-    plan_prism(s, P.WALL, -1.0, "Inner", to=(0.0, 0.0, inner_top_z(0.0, 0.0)))
-    s.c("solid.remove", bodies=[top, top_in])
-    # the rolling-ball blend between the walls and the top; the inner one is concentric
-    s.c("solid.fillet", body="Outer", radius=mm(P.TOP_FILLET),
-        edges=[[0.0, -P.PLAN_B, float(S.top_z(0.0, -P.PLAN_B))]])
-    yi = -(P.PLAN_B - P.WALL)
-    s.c("solid.fillet", body="Inner", radius=mm(P.TOP_FILLET - P.WALL), edges=[[0.0, yi, inner_top_z(0.0, yi)]])
+    top_in = S.inner_top_z()
+    plan_prism(s, 0.0, 0.0, "Outer", P.TOP_Z)
+    s.c("solid.chamfer", body="Outer", distance=mm(P.TOP_CHAMFER), edges=[[0.0, -P.PLAN_B, P.TOP_Z]])
+    plan_prism(s, P.WALL, -1.0, "Inner", top_in + 1.0)
+    s.c("solid.chamfer", body="Inner", distance=mm(S.inner_chamfer()), edges=[[0.0, -(P.PLAN_B - P.WALL), top_in]])
 
-    # knob well (the inner body loses the same well, WALL lower and WALL wider: the floor and the well's wall)
-    n = s.sketch(xy_plane(P.SEAT_Z), "Well")
-    s.c("sketch.circle.center", center=[P.KNOB_X, P.KNOB_Y], diameter=mm(P.WELL_D))
-    s.done()
-    s.c("solid.extrude", sketch=n, distance=mm(30), operation="cut", targets=["Outer"])
-    n = s.sketch(xy_plane(P.SEAT_Z - P.WALL), "WellIn")
-    s.c("sketch.circle.center", center=[P.KNOB_X, P.KNOB_Y], diameter=mm(P.WELL_D + 2 * P.WALL))
-    s.done()
-    s.c("solid.extrude", sketch=n, distance=mm(30), operation="cut", targets=["Inner"])
-
-    # screen pocket: a flat bezel square to the surface's normal at the window's centre
-    f = S.screen_frame()
-    n = s.sketch(plane(f.o, f.u, f.v), "Pocket")
-    s.rect(0.0, 0.0, P.POCKET_W, P.POCKET_H, P.POCKET_R)
-    s.done()
-    s.c("solid.extrude", sketch=n, distance=mm(20), operation="cut", targets=["Outer"])
-    n = s.sketch(plane(f.at(0, 0, -P.WALL), f.u, f.v), "PocketIn")
-    s.rect(0.0, 0.0, P.POCKET_W + 2 * P.WALL, P.POCKET_H + 2 * P.WALL, P.POCKET_R + P.WALL)
-    s.done()
-    s.c("solid.extrude", sketch=n, distance=mm(20), operation="cut", targets=["Inner"])
-
-    # soften the rims of the well and the pocket
-    wy = P.KNOB_Y + P.WELL_D / 2
-    s.c("solid.fillet", body="Outer", radius=mm(1.0), edges=[[P.KNOB_X, wy, float(S.top_z(P.KNOB_X, wy))]])
-    s.c("solid.fillet", body="Outer", radius=mm(0.8), edges=[list(pocket_edge_point())])
-    s.c("solid.chamfer", body="Outer", distance=mm(P.RIM_CHAMFER), edges=[[0.0, -P.PLAN_B, 0.0]])
-
-    # The ribs and the screw bosses are cut out of the inner body before the shell is made: Outer - Inner then
-    # leaves them fused to the skin. Joining them to the finished shell instead would put their tops on the skin's
-    # inner face (coincident surfaces), which SMLib's boolean cannot trace; this way every intersection is a
-    # transversal one, and the solid is the same.
+    # The ribs, the screw bosses and the pads over the cell are cut out of the inner body before the shell is made:
+    # Outer - Inner then leaves them fused to the skin. Joining them to the finished shell instead would put their
+    # tops on the skin's inner face (coincident surfaces), which SMLib's boolean cannot trace; this way every
+    # intersection is a transversal one, and the solid is the same.
     frame = bosses(s)
-    tools = frame[1:]
+    tools = frame[1:] + cell_pads(s)
     if ribs:
-        rib_bodies: list[str] = []
         for r in ribs:
             p0, p1 = r["p0"], r["p1"]
             ln = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
@@ -208,22 +147,15 @@ def cover(s: Script, ribs: list[Json] | None) -> None:
             body = "Rib_" + r["name"]
             s.c("solid.extrude", sketch=n, distance=mm(r["thickness"]), direction="symmetric", body_name=body,
                 operation="new")
-            rib_bodies.append(body)
-        tools += rib_bodies
-    # one body of every boss and rib (one_body: the pieces that share no face stay in it too); planar and
+            tools.append(body)
+    # one body of every boss, pad and rib (one_body: the pieces that share no face stay in it too); planar and
     # cylindrical booleans only, so cheap
     s.c("solid.combine", target=frame[0], tools=tools, operation="join", touching="one_body")
-    # SMLib's full check flags one trimming curve that the rib cut makes on the inner face with a warning
-    # ("extremely small radius of curvature, often an almost kink point - sometimes what's desired"), and from then on
-    # refuses every feature whose operand carries it. The body is closed and sound (inspect.measure in the build
-    # reports it, verify_fea.py voxelises the STL), so the check is off for the rest of the cover.
-    s.c("diagnostics.validation", mode="off")
     s.c("solid.combine", target="Inner", tools=[frame[0]], operation="cut")
     s.c("solid.combine", target="Outer", tools=["Inner"], operation="cut")
     s.c("body.rename", body="Outer", name="Cover")
-    # the heat-set inserts: a hole for a longer screw's end, with a 90° cone at its end, so no support grows up into
-    # it when the cover prints rim-down; then the insert's wider hole over it (cut from below the bosses, so it does
-    # not start on a face) and a lead-in at its mouth
+    # the heat-set inserts: a hole for a longer screw's end, then the insert's wider hole over it (cut from below the
+    # bosses, so it does not start on a face) and a lead-in at its mouth
     for x, y in P.SCREWS:
         s.c("solid.hole", position=[x, y, P.BASE_T], direction=[0.0, 0.0, 1.0], diameter=mm(P.SCREW_CLEAR_D),
             depth=mm(P.SCREW_DEPTH), type="drilled", tip_angle="90 deg", targets=["Cover"])
@@ -235,15 +167,13 @@ def cover(s: Script, ribs: list[Json] | None) -> None:
     s.c("solid.chamfer", body="Cover", distance=mm(P.INSERT_CHAMFER),
         edges=[[x + P.INSERT_HOLE_D / 2, y, P.BASE_T] for x, y in P.SCREWS])
 
-    # openings: the bushing, the screen, the USB sockets, the switch
-    s.c("solid.hole", position=[P.KNOB_X, P.KNOB_Y, P.SEAT_Z], direction=[0.0, 0.0, -1.0],
-        diameter=mm(P.BUSHING_HOLE_D), targets=["Cover"])
+    # openings: the bushing, the screen, the USB sockets in the back wall, the switch
+    s.c("solid.hole", position=[P.KNOB_X, P.KNOB_Y, P.TOP_Z], direction=[0.0, 0.0, -1.0],
+        diameter=mm(P.BUSHING_HOLE_D), depth=mm(P.WALL + 1.0), targets=["Cover"])
     screen(s, "Cover")
-    for name, c in S.usb_centres().items():
-        sign = -1.0 if name == "esp" else 1.0
-        x = sign * S.wall_x(c[1], P.WALL / 2)
-        n = s.sketch(yz_plane(x), "Usb")
-        s.rect(c[1], c[2], P.USB_CUT_W, P.USB_CUT_H, P.USB_CUT_H / 2 - 0.05)
+    for c in S.usb_centres().values():
+        n = s.sketch(xz_plane(S.wall_y(c[0], P.WALL / 2)), "Usb")
+        s.rect(c[0], c[2], P.USB_CUT_W, P.USB_CUT_H, P.USB_CUT_H / 2 - 0.05)
         s.done()
         s.c("solid.extrude", sketch=n, distance=mm(8), direction="symmetric", operation="cut", targets=["Cover"])
     sx, sy, sz = S.switch_centre()
@@ -251,25 +181,32 @@ def cover(s: Script, ribs: list[Json] | None) -> None:
     s.rect(sy, sz, P.SWITCH_SLOT[0], P.SWITCH_SLOT[1], 0.8)
     s.done()
     s.c("solid.extrude", sketch=n, distance=mm(6), direction="symmetric", operation="cut", targets=["Cover"])
+    switch_rails(s)
 
-    # the switch's frame on the inner wall
+
+def switch_rails(s: Script) -> None:
+    """Two rails on the inner wall either side of the switch's body. Their upper ends slope at 45° down from the
+    wall, so they print without support with the cover upside down; a drop of hot glue holds the switch between."""
+    sx, sy, sz = S.switch_centre()
     b = P.SWITCH_BODY
-    t = P.SWITCH_FRAME_T
-    n = s.sketch(yz_plane(sx + 0.6), "SwitchFrame")
-    s.rect(sy, sz, b[0] + 0.4 + 2 * t, b[2] + 0.4 + 2 * t)
-    s.rect(sy, sz, b[0] + 0.4, b[2] + 0.4)
-    s.done()
-    s.c("solid.extrude", sketch=n, distance=mm(0.6 + b[1]), direction="negative", operation="join",
-        targets=["Cover"])
-
-    s.c("diagnostics.validation", mode="each_feature")
+    t = P.SWITCH_RAIL_T
+    depth = b[1] + 0.6           # from the wall's inner face to the body's back, and 0.6 into the wall
+    x_in = sx - b[1]
+    x_w = sx + 0.6
+    z0, z1 = sz - b[2] / 2 - 1.0, sz + b[2] / 2 + 1.0
+    for side in (-1.0, 1.0):
+        y = sy + side * (b[0] / 2 + 0.2 + t / 2)
+        n = s.sketch(xz_plane(y), "SwitchRail")
+        s.poly([(x_w, z0), (x_in, z0), (x_in, z1 - depth), (x_w, z1)])
+        s.done()
+        s.c("solid.extrude", sketch=n, distance=mm(t), direction="symmetric", operation="join", targets=["Cover"])
 
 
 def screen(s: Script, body: str) -> None:
-    """The window through the bezel, the recess for the glass behind it and the 4 guide pins for the board."""
+    """The window through the top, the recess for the glass behind it and the 4 guide pins for the board."""
     f = S.screen_frame()
     fo = S.oled_frame()
-    # the recess, started a little inside the cavity so the cut does not begin on the bezel's face
+    # the recess, started a little inside the cavity so the cut does not begin on the top's inner face
     n = s.sketch(plane(fo.at(0.0, P.GLASS_POCKET_DY, -0.3), fo.u, fo.v), "GlassPocket")
     s.rect(0.0, 0.0, *P.GLASS_POCKET)
     s.done()
@@ -280,7 +217,8 @@ def screen(s: Script, body: str) -> None:
     s.c("solid.extrude", sketch=n, distance=mm(P.WALL + 1.5), direction="negative", operation="cut",
         targets=[body])
     s.c("solid.chamfer", body=body, distance=mm(P.WINDOW_CHAMFER), edges=[list(f.at(0.0, P.WINDOW_H / 2, 0.0))])
-    # the pins stand on the recess's floor (the two by the glass's ribbon) or inside the bezel (the two by the header)
+    # the pins stand on the recess's floor (the two by the glass's ribbon) or on the top's inner face (the two by the
+    # header); with the cover printed top down they grow straight up
     n = s.sketch(plane(fo.at(0.0, 0.0, P.GLASS_POCKET_DEPTH), fo.u, fo.v), "Pins")
     for x, y in S.oled_holes():
         s.c("sketch.circle.center", center=[x, y], diameter=mm(P.PIN_D))
@@ -289,6 +227,7 @@ def screen(s: Script, body: str) -> None:
         operation="join", targets=[body])
     s.c("solid.chamfer", body=body, distance=mm(P.PIN_TIP),
         edges=[list(fo.at(x, y + P.PIN_D / 2, -P.PIN_H)) for x, y in S.oled_holes()])
+
 
 def bosses(s: Script) -> list[str]:
     """The screw bosses: columns from the base plate up through the skin, each with a web to the nearest wall so no
@@ -300,14 +239,30 @@ def bosses(s: Script) -> list[str]:
         n = s.sketch(xy_plane(P.BASE_T), "Boss")
         s.c("sketch.circle.center", center=[x, y], diameter=mm(P.BOSS_D))
         s.done()
-        s.c("solid.extrude", sketch=n, distance=mm(50), body_name=name, operation="new")
+        s.c("solid.extrude", sketch=n, distance=mm(P.TOP_Z), body_name=name, operation="new")
         n = s.sketch(xy_plane(P.BASE_T), "BossWeb")
         if abs(y) > abs(x) * P.PLAN_B / P.PLAN_A:
             s.rect(x, y + math.copysign(4.0, y), P.BOSS_D * 0.7, 8.0)
         else:
             s.rect(x + math.copysign(4.0, x), y, 8.0, P.BOSS_D * 0.7)
         s.done()
-        s.c("solid.extrude", sketch=n, distance=mm(50), operation="join", targets=[name])
+        s.c("solid.extrude", sketch=n, distance=mm(P.TOP_Z), operation="join", targets=[name])
+        names.append(name)
+    return names
+
+
+def cell_pads(s: Script) -> list[str]:
+    """Two pads under the top that stop the cell CELL_PAD[2] above it, so it cannot lift out of its saddles."""
+    lx, ly, gap = P.CELL_PAD
+    z0 = S.cell_bottom() + P.CELL_D + gap
+    names: list[str] = []
+    # one extrude per pad: an extrude of disjoint profiles makes a body of each, under names of its own
+    for i, x in enumerate((-P.SADDLE_X, P.SADDLE_X)):
+        n = s.sketch(xy_plane(z0), "CellPad")
+        s.rect(x, P.CELL_Y, lx, ly)
+        s.done()
+        name = f"CellPad{i}"
+        s.c("solid.extrude", sketch=n, distance=mm(P.TOP_Z - z0), body_name=name, operation="new")
         names.append(name)
     return names
 
@@ -316,34 +271,9 @@ def bosses(s: Script) -> list[str]:
 
 def base(s: Script) -> None:
     inset = P.WALL + P.CLEAR
-    plan_prism(s, inset, 0.0, "Base", height=P.BASE_T)
+    plan_prism(s, inset, 0.0, "Base", P.BASE_T)
     s.c("solid.chamfer", body="Base", distance=mm(P.BASE_CHAMFER), edges=[[0.0, -(P.PLAN_B - inset), 0.0]])
-    h = P.HOLDER
-    fit = 0.2
-    # battery: a shallow pocket and a cradle with notches for the wires at its ends
-    n = s.sketch(xy_plane(P.BASE_T), "Cradle")
-    s.rect(0.0, h.cy, h.sx + 2 * (fit + P.CRADLE_WALL), h.sy + 2 * (fit + P.CRADLE_WALL))
-    s.rect(0.0, h.cy, h.sx + 2 * fit, h.sy + 2 * fit)
-    s.done()
-    s.c("solid.extrude", sketch=n, distance=mm(P.CRADLE_H), operation="join", targets=["Base"])
-    n = s.sketch(xy_plane(P.BASE_T), "Sink")
-    s.rect(0.0, h.cy, h.sx + 2 * fit, h.sy + 2 * fit)
-    s.done()
-    s.c("solid.extrude", sketch=n, distance=mm(P.HOLDER_SINK), direction="negative", operation="cut",
-        targets=["Base"])
-    n = s.sketch(xy_plane(P.BASE_T + 2.5), "Notch")
-    for sign in (-1.0, 1.0):
-        s.rect(sign * (h.sx / 2 + fit + P.CRADLE_WALL / 2), h.cy, P.CRADLE_WALL + 1.0, 8.0)
-    s.done()
-    s.c("solid.extrude", sketch=n, distance=mm(P.CRADLE_H), operation="cut", targets=["Base"])
-    # cable-tie slots either side of the cradle
-    n = s.sketch(xy_plane(-1.0), "Tie")
-    off = h.sy / 2 + fit + P.CRADLE_WALL + P.TIE_SLOT[1] / 2 + 0.4
-    for x in (-20.0, 20.0):
-        for y in (h.cy - off, h.cy + off):
-            s.rect(x, y, P.TIE_SLOT[0], P.TIE_SLOT[1])
-    s.done()
-    s.c("solid.extrude", sketch=n, distance=mm(P.BASE_T + 2.0), operation="cut", targets=["Base"])
+    battery_bay(s)
     # board seats: a ring under the board's edge and a lip round it; vents through the plate inside the ring
     for name, bd in S.board_boxes().items():
         outer_w = bd.sx + 2 * (P.BOARD_FIT + P.SEAT_RING_T)
@@ -361,28 +291,62 @@ def base(s: Script) -> None:
         n = s.sketch(xy_plane(-1.0), "Vent")
         count = 4 if name == "tp" else 3
         for k in range(count):
-            x = bd.cx + (k - (count - 1) / 2) * 4.5
-            s.rect(x, bd.cy, P.VENT[0], P.VENT[1], P.VENT[0] / 2 - 0.05)
+            y = bd.cy + (k - (count - 1) / 2) * 4.5
+            s.rect(bd.cx, y, P.VENT[0], P.VENT[1], P.VENT[1] / 2 - 0.05)
         s.done()
         s.c("solid.extrude", sketch=n, distance=mm(P.BASE_T + 2.0), operation="cut", targets=["Base"])
-    # nothing may stick out past the plate's outline (the seats reach the walls at the USB ends)
-    plan_prism(s, inset, -1.0, "BaseClip", height=30.0)
+    # nothing may stick out past the plate's outline (the seats reach the back wall, the end blocks the side walls)
+    plan_prism(s, inset, -1.0, "BaseClip", 30.0)
     s.c("solid.combine", target="Base", tools=["BaseClip"], operation="intersect")
     # screws from below with countersunk heads, recesses for the rubber feet
     for x, y in P.SCREWS:
         s.c("solid.hole", position=[x, y, 0.0], direction=[0, 0, 1], clearance="M3", head="ISO 10642",
             head_gap=mm(P.SCREW_HEAD_GAP), targets=["Base"])
-    n = s.sketch(xy_plane(0.0), "Feet")
+    # cylinders started just below the bottom: an extrude from a sketch on the bottom face's own plane makes SMLib's
+    # boolean fail on this plate
     for x, y in P.FEET:
-        s.c("sketch.circle.center", center=[x, y], diameter=mm(P.FOOT_D))
+        s.c("solid.cylinder", diameter=mm(P.FOOT_D), height=mm(P.FOOT_DEPTH + 0.01), base=[x, y, -0.01],
+            operation="cut", targets=["Base"])
+
+
+def battery_bay(s: Script) -> None:
+    """The cell's bay: an end block at each side with a slot for a contact plate and two lips in front of the plate's
+    edges, two saddles under the cell, and a groove in the plate under it (one cylinder cuts the saddles and the
+    groove)."""
+    xf = S.contact_faces()[1]
+    half = S.bay_half()
+    bw = P.END_BLOCK_W / 2
+    slot_w = P.CONTACT[0] + 0.4
+    window = slot_w / 2 - P.CONTACT_LIP_W
+    h = P.CONTACT[1]
+    n = s.sketch(xy_plane(P.BASE_T), "EndBlock")
+    for sign in (-1.0, 1.0):
+        s.rect(sign * (xf - P.CONTACT_LIP + half) / 2, P.CELL_Y, half - xf + P.CONTACT_LIP, 2 * bw)
     s.done()
-    s.c("solid.extrude", sketch=n, distance=mm(P.FOOT_DEPTH), operation="cut", targets=["Base"])
+    s.c("solid.extrude", sketch=n, distance=mm(h), operation="join", targets=["Base"])
+    # the slots (open at the top: the plates drop in) and the windows between the lips, through the blocks' height
+    n = s.sketch(xy_plane(P.BASE_T), "ContactSlot")
+    for sign in (-1.0, 1.0):
+        s.rect(sign * (xf + P.CONTACT_SLOT / 2), P.CELL_Y, P.CONTACT_SLOT, slot_w)
+        s.rect(sign * (xf - P.CONTACT_LIP / 2 - 0.5), P.CELL_Y, P.CONTACT_LIP + 1.0, 2 * window)
+    s.done()
+    s.c("solid.extrude", sketch=n, distance=mm(h + 1.0), operation="cut", targets=["Base"])
+    # saddles, then the cell's cylinder (with its play: CELL_D already has it) cuts them and the groove
+    sh = P.SADDLE[1] * P.CELL_D
+    n = s.sketch(xy_plane(P.BASE_T), "Saddle")
+    for sign in (-1.0, 1.0):
+        s.rect(sign * P.SADDLE_X, P.CELL_Y, P.SADDLE[0], P.CELL_D * 0.9)
+    s.done()
+    s.c("solid.extrude", sketch=n, distance=mm(sh), operation="join", targets=["Base"])
+    x0, x1 = S.cell_x()
+    s.c("solid.cylinder", diameter=mm(P.CELL_D), height=mm(x1 - x0), base=[x0, P.CELL_Y, S.cell_axis_z()],
+        axis="X", operation="cut", targets=["Base"])
 
 
 # ---- Knob ----
 
 def knob_bottom() -> float:
-    return P.SEAT_Z + P.KNOB_GAP
+    return P.TOP_Z + P.KNOB_GAP
 
 
 def knob(s: Script) -> None:
@@ -429,6 +393,12 @@ def mockups(s: Script) -> list[str]:
     names: list[str] = []
     for b in S.parts():
         body = "M_" + b.name
+        if b.name == "battery":
+            x0, x1 = S.cell_x()
+            s.c("solid.cylinder", diameter=mm(P.CELL_D - 0.2), height=mm(x1 - x0),
+                base=[x0, P.CELL_Y, S.cell_axis_z()], axis="X", body_name=body, operation="new")
+            names.append(body)
+            continue
         o = b.f.at(0.0, 0.0, -b.h[2])
         n = s.sketch(plane(o, b.f.u, b.f.v), "Mock")
         s.rect(0.0, 0.0, 2 * b.h[0], 2 * b.h[1])
@@ -439,12 +409,20 @@ def mockups(s: Script) -> list[str]:
         s.done()
         s.c("solid.extrude", sketch=n, distance=mm(2 * b.h[2]), body_name=body, operation="new")
         names.append(body)
+    # the contact plates in their slots
+    xf = S.contact_faces()[1]
+    w, ph, t = P.CONTACT
+    for sign, nm in ((-1.0, "M_contact_neg"), (1.0, "M_contact_pos")):
+        s.c("solid.box", length=mm(t), width=mm(w), height=mm(ph),
+            corner=[sign * (xf + P.CONTACT_SLOT / 2) - t / 2, P.CELL_Y - w / 2, P.BASE_T], body_name=nm,
+            operation="new")
+        names.append(nm)
     ax, ay, az = S.encoder_top()
     s.c("solid.cylinder", diameter=mm(7.0), height=mm(7.0), base=[ax, ay, az], body_name="M_bushing",
         operation="new")
     s.c("solid.cylinder", diameter=mm(P.SHAFT_D), height=mm(13.0), base=[ax, ay, az + 7.0], body_name="M_shaft",
         operation="new")
-    s.c("solid.cylinder", diameter=mm(11.0), height=mm(2.0), base=[ax, ay, P.SEAT_Z], body_name="M_nut",
+    s.c("solid.cylinder", diameter=mm(11.0), height=mm(2.0), base=[ax, ay, P.TOP_Z], body_name="M_nut",
         operation="new")
     names += ["M_bushing", "M_shaft", "M_nut"]
     # the heat-set inserts, set 0.1 mm below the bosses' bottoms (their knurl is in the cover by design)
@@ -457,6 +435,11 @@ def mockups(s: Script) -> list[str]:
 
 def inserts() -> list[str]:
     return [f"M_insert{i}" for i in range(len(P.SCREWS))]
+
+
+def mock_names() -> list[str]:
+    return [f"M_{p.name}" for p in S.parts()] + ["M_contact_neg", "M_contact_pos", "M_bushing", "M_shaft",
+                                                  "M_nut"] + inserts()
 
 
 # ---- Running ----
@@ -485,9 +468,12 @@ def snapshot(design: Path, out: Path, args: list[str]) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--no-ribs", action="store_true", help="the cover without the optimised ribs")
+    ap.add_argument("--no-ribs", action="store_true", help="only the cover, without the optimised ribs")
+    ap.add_argument("--draft", action="store_true", help="the whole model without the ribs and the pictures")
     ap.add_argument("--no-pictures", action="store_true")
     ap.add_argument("--pictures-only", action="store_true", help="only render the pictures of out/enclosure.sc")
+    ap.add_argument("--script-only", action="store_true",
+                    help="only write out/script.json (to run it in the SolidCraft app, e.g. through its MCP batch)")
     a = ap.parse_args()
     OUT.mkdir(exist_ok=True)
     if a.pictures_only:
@@ -507,7 +493,7 @@ def main() -> None:
             sys.exit(1)
         report(res_path)
         return
-    cover(s, load_ribs())
+    cover(s, None if a.draft else load_ribs())
     base(s)
     knob(s)
     mocks = mockups(s)
@@ -517,29 +503,32 @@ def main() -> None:
     s.c("inspect.interference", bodies=parts + mocks,
         exclude_pairs=[["M_shaft", "Knob"], ["M_bushing", "M_nut"], ["M_bushing", "M_encoder"],
                        ["M_shaft", "M_bushing"], ["M_encoder", "M_encoder_pcb"], ["M_oled_glass", "M_oled_pcb"],
-                       ["M_esp", "M_esp_usb"], ["M_tp", "M_tp_usb"]] + [[m, "Cover"] for m in inserts()])
+                       ["M_esp", "M_esp_usb"], ["M_tp", "M_tp_usb"], ["M_bushing", "Cover"]]
+        + [[m, "Cover"] for m in inserts()])
     design = OUT / "enclosure.sc"
     s.c("file.export_step", path=str(OUT / "enclosure.step"), bodies=parts)
     s.c("file.export_step", path=str(OUT / "assembly.step"))
-    # the cover and the base already stand on their print faces at Z = 0 (they stay where the model has them, so
-    # verify_fea.py finds the loads); the knob is laid on its bottom
-    for b in ("Cover", "Base"):
-        s.c("file.export_stl", path=str(OUT / f"{b.lower()}.stl"), bodies=[b], quality="fine")
+    # the cover where the model has it, for verify_fea.py (it finds the loads by the model's coordinates)
+    s.c("file.export_stl", path=str(OUT / "cover_model.stl"), bodies=["Cover"], quality="fine")
     s.c("body.print_face", body="Knob", point=[P.KNOB_X + (P.NUT_RECESS_D / 2 + P.KNOB_D / 2) / 2, P.KNOB_Y,
                                                knob_bottom()])
-    s.c("body.print_face", body="Cover", point=[0.0, -(P.PLAN_B - P.WALL / 2), 0.0])
+    s.c("body.print_face", body="Cover", point=[0.0, 0.0, P.TOP_Z])
     s.c("body.print_face", body="Base", point=[0.0, 0.0, 0.0])
-    s.c("file.export_stl", path=str(OUT / "knob.stl"), bodies=["Knob"], quality="fine", lay_on_print_faces=True)
+    for b in parts:
+        s.c("file.export_stl", path=str(OUT / f"{b.lower()}.stl"), bodies=[b], quality="fine",
+            lay_on_print_faces=True)
     s.c("file.export_3mf", path=str(OUT / "enclosure.3mf"), bodies=parts, quality="fine", lay_on_print_faces=True)
     script = OUT / "script.json"
     script.write_text(json.dumps({"commands": s.cmds}, indent=1), encoding="utf-8")
     print(f"{len(s.cmds)} commands -> {script.name}")
+    if a.script_only:
+        return
     res_path = OUT / "build.json"
     r = run(script, ["--results", "--json-out", str(res_path), "--save", str(design), "--quiet"])
     if r.returncode:
         sys.exit(1)
     report(res_path)
-    if not a.no_pictures:
+    if not (a.no_pictures or a.draft):
         pictures(design)
 
 
@@ -568,18 +557,17 @@ def pictures(design: Path) -> None:
     def body(spec: str) -> list[str]:
         return ["--body", spec]
 
-    hide_mocks = [a for b in [f"M_{p.name}" for p in S.parts()] + ["M_bushing", "M_shaft", "M_nut"] + inserts()
-                  for a in body(f"{b}:opacity=0")]
+    hide_mocks = [a for b in mock_names() for a in body(f"{b}:opacity=0")]
     brass = [a for m in inserts() for a in body(f"{m}:color=#c9a227")]
     look = body("Cover:color=#e9e6df") + body("Base:color=#3b3f45") + body("Knob:color=#c8692c") + brass
-    cam_front = '{"target":[0,0,18],"yaw":-2.25,"pitch":0.5,"distance":165}'
-    cam_back = '{"target":[0,0,15],"yaw":0.85,"pitch":0.35,"distance":165}'
+    cam_front = '{"target":[0,0,14],"yaw":0.85,"pitch":0.55,"distance":150}'
+    cam_back = '{"target":[0,0,12],"yaw":-2.25,"pitch":0.45,"distance":150}'
     snapshot(design, OUT / "view_front.png", ["--camera", cam_front, *look, *hide_mocks])
     snapshot(design, OUT / "view_back.png", ["--camera", cam_back, *look, *hide_mocks])
     inside = body("Cover:opacity=0.25,color=#e9e6df") + body("Base:color=#3b3f45") + body("Knob:opacity=0.3") + brass
     snapshot(design, OUT / "view_inside.png", ["--camera", cam_front, *inside])
-    snapshot(design, OUT / "view_section.png", ["--camera", '{"target":[0,0,18],"yaw":-1.5708,"pitch":0.05,'
-                                                '"distance":140}', "--section", "x=0", *look])
+    snapshot(design, OUT / "view_section.png", ["--camera", '{"target":[0,0,16],"yaw":-1.5708,"pitch":0.05,'
+                                                '"distance":120}', "--section", f"x={P.KNOB_X}", *look])
 
 
 if __name__ == "__main__":

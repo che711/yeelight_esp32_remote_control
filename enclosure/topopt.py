@@ -6,10 +6,10 @@ voxels with 8-node hexahedra, a density filter and a Heaviside projection, an op
 equations are solved by a direct sparse solver (PARDISO through pypardiso).
 
 Load cases (each counts in the objective, the sum of compliances):
-  1. the knob pressed down (its push button)        KNOB_PRESS N on the well floor around the bushing
-  2, 3. the knob pushed sideways along X and along Y   KNOB_SIDE N at the knob's middle, KNOB_ARM mm above the floor
+  1. the knob pressed down (its push button)        KNOB_PRESS N on the top round the bushing (the nut)
+  2, 3. the knob pushed sideways along X and along Y   KNOB_SIDE N at the knob's middle, KNOB_ARM mm above the top
   4. a finger on the screen                          SCREEN_PRESS N on the bezel round the window
-  5. a palm on the back of the top                    PALM_PRESS N spread over the top behind the screen
+  5. a palm on the front of the top                   PALM_PRESS N spread over the top in front of the row
 The cover is held where the base plate holds it: at the bottoms of the four screw bosses (fixed) and, sideways,
 along the rim (the plate's edge stands against the wall).
 
@@ -43,8 +43,14 @@ KNOB_SIDE = 10.0       # N
 KNOB_ARM = 12.0        # mm
 SCREEN_PRESS = 10.0    # N
 PALM_PRESS = 40.0      # N
+BEZEL = 4.0            # mm round the window: where a finger on the screen presses
 E_PLA = 3500.0         # MPa, for the deflections printed at the end
 NU = 0.35
+
+
+def palm_area(x: FloatArray, y: FloatArray) -> BoolArray:
+    """Where a palm rests on the top: the plain part in front of the screen and the knob, over the cell."""
+    return (y > -P.PLAN_B + 6.0) & (y < P.ROW_Y - 10.0) & (np.abs(x) < P.PLAN_A - 8.0)
 
 
 # ---- Geometry as a signed distance (negative inside the cover's outer body) ----
@@ -62,53 +68,26 @@ def _sd_plan(x: FloatArray, y: FloatArray) -> FloatArray:
     return (r - 1.0) / gr.clip(1e-9)
 
 
-def _sd_top(x: FloatArray, y: FloatArray, z: FloatArray) -> FloatArray:
-    """Approximate signed distance to the top surface (positive above it)."""
-    eps = 0.05
-    zt = S.top_z(x, y)
-    dzdx = (S.top_z(x + eps, y) - S.top_z(x - eps, y)) / (2 * eps)
-    dzdy = (S.top_z(x, y + eps) - S.top_z(x, y - eps)) / (2 * eps)
-    return (z - zt) / np.sqrt(1.0 + dzdx ** 2 + dzdy ** 2)
-
-
-def _round_intersection(d1: FloatArray, d2: FloatArray, r: float) -> FloatArray:
-    """Intersection of two solids with a rolling-ball round of radius r along their crossing."""
-    m = np.minimum(-r, np.maximum(d1, d2))
-    return m + np.hypot(np.maximum(d1 + r, 0.0), np.maximum(d2 + r, 0.0))
-
-
 def outer_sd(pts: FloatArray) -> FloatArray:
-    """Signed distance to the cover's outer surface with the knob well and the screen pocket cut in.
-    The bottom is open: the rim's plane is not a face of the skin."""
+    """Signed distance to the cover's outer surface: the plan prism up to the flat top, with the 45° chamfer round
+    the top. The bottom is open: the rim's plane is not a face of the skin."""
     x, y, z = pts[:, 0], pts[:, 1], pts[:, 2]
-    d = _round_intersection(_sd_plan(x, y), _sd_top(x, y, z), P.TOP_FILLET)
-    # knob well: a cylinder from SEAT_Z upwards
-    rw = np.hypot(x - P.KNOB_X, y - P.KNOB_Y) - P.WELL_D / 2
-    well = np.maximum(rw, P.SEAT_Z - z)
-    d = np.maximum(d, -well)
-    # screen pocket: a rounded rectangle in the screen's plane, everything outside its floor
-    f = S.screen_frame()
-    q = pts - np.array(f.o)
-    u, v, n = q @ np.array(f.u), q @ np.array(f.v), q @ np.array(f.n)
-    rr = P.POCKET_R
-    qx = np.abs(u) - (P.POCKET_W / 2 - rr)
-    qy = np.abs(v) - (P.POCKET_H / 2 - rr)
-    rect = np.hypot(np.maximum(qx, 0), np.maximum(qy, 0)) + np.minimum(np.maximum(qx, qy), 0) - rr
-    pocket = np.maximum(rect, -n)
-    return np.maximum(d, -pocket)
+    d1 = _sd_plan(x, y)
+    d2 = z - P.TOP_Z
+    return np.maximum(np.maximum(d1, d2), (d1 + d2 + P.TOP_CHAMFER) / math.sqrt(2.0))
 
 
 def openings(pts: FloatArray) -> BoolArray:
     """Holes through the skin: the bushing, the window, the USB sockets, the switch."""
     x, y, z = pts[:, 0], pts[:, 1], pts[:, 2]
-    hole = (np.hypot(x - P.KNOB_X, y - P.KNOB_Y) < P.BUSHING_HOLE_D / 2) & (z > P.SEAT_Z - P.WALL - 1)
+    hole = (np.hypot(x - P.KNOB_X, y - P.KNOB_Y) < P.BUSHING_HOLE_D / 2) & (z > P.TOP_Z - P.WALL - 1)
     f = S.screen_frame()
     q = pts - np.array(f.o)
     u, v, n = q @ np.array(f.u), q @ np.array(f.v), q @ np.array(f.n)
     hole |= (np.abs(u) < P.WINDOW_W / 2) & (np.abs(v) < P.WINDOW_H / 2) & (n > -P.WALL - 1) & (n < 1)
     for c in S.usb_centres().values():
-        hole |= (np.abs(y - c[1]) < P.USB_CUT_W / 2) & (np.abs(z - c[2]) < P.USB_CUT_H / 2) & \
-                (np.abs(x - c[0]) < P.WALL + 2)
+        hole |= (np.abs(x - c[0]) < P.USB_CUT_W / 2) & (np.abs(z - c[2]) < P.USB_CUT_H / 2) & \
+                (np.abs(y - c[1]) < P.WALL + 2)
     sc = S.switch_centre()
     hole |= (np.abs(y - sc[1]) < P.SWITCH_SLOT[0] / 2) & (np.abs(z - sc[2]) < P.SWITCH_SLOT[1] / 2) & \
             (np.abs(x - sc[0]) < P.WALL + 2)
@@ -340,7 +319,7 @@ def optimise(h: float, iters: int, volfrac: float, rmin_mm: float) -> None:
     # loads
     x, y, z = xyz[:, 0], xyz[:, 1], xyz[:, 2]
     r_knob = np.hypot(x - P.KNOB_X, y - P.KNOB_Y)
-    floor_top = np.abs(z - P.SEAT_Z) < h * 0.75
+    floor_top = np.abs(z - P.TOP_Z) < h * 0.75
     ring = floor_top & (r_knob > P.BUSHING_HOLE_D / 2) & (r_knob < 8.0)
     ring_nodes = np.flatnonzero(ring)
     loads: list[FloatArray] = [spread(used[ring_nodes], (0, 0, -KNOB_PRESS), ndof, dof_of)]
@@ -354,12 +333,12 @@ def optimise(h: float, iters: int, volfrac: float, rmin_mm: float) -> None:
     fr = S.screen_frame()
     q = xyz - np.array(fr.o)
     u, v, n = q @ np.array(fr.u), q @ np.array(fr.v), q @ np.array(fr.n)
-    bezel = (np.abs(n) < h * 0.75) & (np.abs(u) < P.POCKET_W / 2 - 2) & (np.abs(v) < P.POCKET_H / 2 - 2) & \
+    bezel = (np.abs(n) < h * 0.75) & (np.abs(u) < P.WINDOW_W / 2 + BEZEL) & (np.abs(v) < P.WINDOW_H / 2 + BEZEL) & \
             ~((np.abs(u) < P.WINDOW_W / 2) & (np.abs(v) < P.WINDOW_H / 2))
     nn = np.array(fr.n)
     loads.append(spread(used[np.flatnonzero(bezel)], tuple(-SCREEN_PRESS * nn), ndof, dof_of))  # type: ignore[arg-type]
     d_out = outer_sd(xyz)
-    palm = (np.abs(d_out) < h * 0.75) & (y > 26) & (y < P.PLAN_B - 6) & (np.abs(x) < 35)
+    palm = (np.abs(d_out) < h * 0.75) & palm_area(x, y)
     loads.append(spread(used[np.flatnonzero(palm)], (0, 0, -PALM_PRESS), ndof, dof_of))
     names = ["knob press", "knob side X", "knob side Y", "screen press", "palm"]
     print("load nodes: ring %d, bezel %d, palm %d; supports: boss %d, rim %d" %

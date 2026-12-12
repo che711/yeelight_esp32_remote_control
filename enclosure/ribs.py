@@ -1,7 +1,7 @@
 """Turns the topology optimisation's result into ribs the CAD model can carry.
 
-The optimiser (topopt.py) puts material under the top as deep plates: a frame round the encoder whose legs run to
-the front screw bosses, and a frame round the screen whose legs run down to the back bosses. Each plate becomes a
+The optimiser (topopt.py) puts material under the top as deep plates: along the encoder's right side between the
+right screw bosses, behind the encoder, and a post at the back wall between the USB sockets. Each plate becomes a
 flat rib in a vertical plane (RIB_LINES below, picked from the optimiser's picture). The rib's top runs along
 the middle of the skin (so the rib meets only the skin's inner face and never shows outside); its lower edge
 follows how deep the optimiser's material reaches along the rib, smoothed into a spline, and stops short of every
@@ -32,21 +32,13 @@ MIN_DEPTH = 2.5        # a rib shallower than this below the skin is left out th
 KEEPOUT_GAP = 0.6      # gap between a rib and a module's space
 LOWER_STAGGER = 0.6    # see extract()
 
-# (name, start, end) in plan: the middle lines of the optimiser's plates. A rib's side must not graze the inner
-# edge blend (TOP_FILLET - WALL wide along the walls): the CAD kernel refuses such near-tangent crossings, so the back
-# rib stays in front of the blend and the back legs end where the bosses take over.
+# (name, start, end) in plan: the middle lines of the optimiser's plates. Over the cell there is no room for a
+# rib (the optimiser only thickens the top there, which the cell pads do); the plates frame the encoder from the
+# right and from behind and stand on a post at the back wall between the USB sockets.
 RIB_LINES: tuple[tuple[str, tuple[float, float], tuple[float, float]], ...] = (
-    ("knob_left", (-12.6, -35.0), (-12.6, -6.0)),
-    ("knob_right", (12.6, -35.0), (12.6, -6.0)),
-    ("knob_front", (-16.0, -31.0), (16.0, -31.0)),
-    ("knob_leg_left", (-12.6, -28.0), (-19.0, -34.2)),
-    ("knob_leg_right", (12.6, -28.0), (19.0, -34.2)),
-    ("screen_left", (-18.0, 2.0), (-18.0, 40.0)),
-    ("screen_right", (18.0, 2.0), (18.0, 40.0)),
-    ("back_left", (-32.0, 31.0), (-18.0, 31.0)),     # none between the screen's ribs: the OLED's header is there
-    ("back_right", (18.0, 31.0), (32.0, 31.0)),
-    ("back_leg_left", (-18.0, 31.0), (-44.0, 16.4)),
-    ("back_leg_right", (18.0, 31.0), (44.0, 16.4)),
+    ("encoder_right", (31.0, -6.0), (31.0, 19.5)),   # 0.5 mm into the right bosses: a rib tangent to a boss makes the boolean lose the boss
+    ("encoder_back", (0.0, 17.5), (32.0, 17.5)),
+    ("back_post", (3.0, 14.0), (3.0, 27.0)),
 )
 
 

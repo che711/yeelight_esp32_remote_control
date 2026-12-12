@@ -19,8 +19,8 @@ import trimesh
 
 import params as P
 import shape as S
-from topopt import E_PLA, KNOB_ARM, KNOB_PRESS, KNOB_SIDE, NU, PALM_PRESS, SCREEN_PRESS, hex8_stiffness, \
-    rigid_modes, solve, spread
+from topopt import BEZEL, E_PLA, KNOB_ARM, KNOB_PRESS, KNOB_SIDE, NU, PALM_PRESS, SCREEN_PRESS, hex8_stiffness, \
+    palm_area, rigid_modes, solve, spread
 
 FloatArray = NDArray[np.float64]
 BoolArray = NDArray[np.bool_]
@@ -123,7 +123,7 @@ def analyse(path: Path, h: float) -> None:
         return np.array(sorted(best.values()), dtype=np.int64)
 
     r_knob = np.hypot(x - P.KNOB_X, y - P.KNOB_Y)
-    ring = top_nodes((r_knob > P.BUSHING_HOLE_D / 2 + 0.3) & (r_knob < 8.0) & (np.abs(z - P.SEAT_Z) < 1.5 * h))
+    ring = top_nodes((r_knob > P.BUSHING_HOLE_D / 2 + 0.3) & (r_knob < 8.0) & (np.abs(z - P.TOP_Z) < 1.5 * h))
     loads: list[FloatArray] = [spread(used[ring], (0, 0, -KNOB_PRESS), ndof, dof_of)]
     for axis in (0, 1):
         f = spread(used[ring], (KNOB_SIDE if axis == 0 else 0, KNOB_SIDE if axis == 1 else 0, 0), ndof, dof_of)
@@ -133,16 +133,16 @@ def analyse(path: Path, h: float) -> None:
     fr = S.screen_frame()
     q = xyz - np.array(fr.o)
     u, v, n = q @ np.array(fr.u), q @ np.array(fr.v), q @ np.array(fr.n)
-    bezel_mask = (np.abs(n) < 1.5 * h) & (np.abs(u) < P.POCKET_W / 2 - 2) & (np.abs(v) < P.POCKET_H / 2 - 2) & \
+    bezel_mask = (np.abs(n) < 1.5 * h) & (np.abs(u) < P.WINDOW_W / 2 + BEZEL) & (np.abs(v) < P.WINDOW_H / 2 + BEZEL) & \
         ~((np.abs(u) < P.WINDOW_W / 2 + P.WINDOW_CHAMFER) & (np.abs(v) < P.WINDOW_H / 2 + P.WINDOW_CHAMFER))
     bezel = top_nodes(bezel_mask)
     nn = np.array(fr.n)
     loads.append(spread(used[bezel], (float(-SCREEN_PRESS * nn[0]), float(-SCREEN_PRESS * nn[1]),
                                       float(-SCREEN_PRESS * nn[2])), ndof, dof_of))
-    palm = top_nodes((y > 26) & (y < P.PLAN_B - 6) & (np.abs(x) < 35) & (z > 30))
+    palm = top_nodes(palm_area(x, y) & (z > P.TOP_Z - 1.5 * h))
     loads.append(spread(used[palm], (0, 0, -PALM_PRESS), ndof, dof_of))
     names = ["knob pressed (25 N)", "knob pushed along X (10 N)", "knob pushed along Y (10 N)",
-             "screen pressed (10 N)", "palm on the back (40 N)"]
+             "screen pressed (10 N)", "palm on the front (40 N)"]
     kff = sp.csr_matrix(k_all[free][:, free])
     us = solve(kff, [f[free] for f in loads], rigid_modes(xyz)[free], None)
     for name, uf, f in zip(names, us, loads):

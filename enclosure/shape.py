@@ -1,5 +1,5 @@
-"""Geometry shared by the CAD script and the topology optimisation: the plan curve, the top surface and where
-every module sits. The CAD model is built from these functions, so both agree."""
+"""Geometry shared by the CAD script and the topology optimisation: the plan curve, the top and where every module
+sits. The CAD model is built from these functions, so both agree."""
 from dataclasses import dataclass
 import math
 
@@ -48,85 +48,21 @@ def wall_y(x: float, inset: float = 0.0) -> float:
     return float(np.interp(np.array([x]), srt[:, 0], srt[:, 1])[0])
 
 
-# ---- Top surface ----
-
-def _smoother_integral(t: FloatArray) -> FloatArray:
-    """The integral of the quintic smootherstep 6t^5 - 15t^4 + 10t^3 from 0 to t."""
-    return t ** 6 - 3.0 * t ** 5 + 2.5 * t ** 4
-
-
-def _smoother(t: FloatArray) -> FloatArray:
-    return t ** 3 * (t * (6.0 * t - 15.0) + 10.0)
-
-
-def _profile_knots() -> tuple[float, float, float, float, float, float]:
-    """Ends of the four pieces: deck | blend | facet | blend | top, and the heights at the facet's ends."""
-    sd = math.tan(math.radians(P.DECK_ANGLE))
-    sf = math.tan(math.radians(P.FACET_ANGLE))
-    ya = P.FACET_Y[0] - P.BLEND_LOW
-    za = P.DECK_Z + sd * (ya + P.PLAN_B)
-    zb = za + sd * P.BLEND_LOW + (sf - sd) * P.BLEND_LOW * 0.5
-    zc = zb + sf * (P.FACET_Y[1] - P.FACET_Y[0])
-    return sd, sf, ya, za, zb, zc
-
-
-def profile_z(y: FloatArray | float) -> FloatArray:
-    """Height of the top along the middle (X = 0)."""
-    ya_ = np.asarray(y, dtype=np.float64)
-    sd, sf, ya, za, zb, zc = _profile_knots()
-    yb, yc = P.FACET_Y
-    yd = yc + P.BLEND_HIGH
-    deck = P.DECK_Z + sd * (ya_ + P.PLAN_B)
-    t1 = np.clip((ya_ - ya) / P.BLEND_LOW, 0.0, 1.0)
-    low = za + sd * (ya_ - ya) + (sf - sd) * P.BLEND_LOW * _smoother_integral(t1)
-    facet = zb + sf * (ya_ - yb)
-    t2 = np.clip((ya_ - yc) / P.BLEND_HIGH, 0.0, 1.0)
-    high = zc + sf * (ya_ - yc) - sf * P.BLEND_HIGH * _smoother_integral(t2)
-    top = zc + sf * P.BLEND_HIGH * 0.5
-    return np.where(ya_ <= ya, deck, np.where(ya_ <= yb, low, np.where(ya_ <= yc, facet,
-                                                                         np.where(ya_ <= yd, high, top))))
-
-
-def profile_slope(y: float) -> float:
-    """dz/dy of the top along the middle."""
-    sd = math.tan(math.radians(P.DECK_ANGLE))
-    sf = math.tan(math.radians(P.FACET_ANGLE))
-    yb, yc = P.FACET_Y
-    ya, yd = yb - P.BLEND_LOW, yc + P.BLEND_HIGH
-    if y <= ya:
-        return sd
-    if y <= yb:
-        return sd + (sf - sd) * float(_smoother(np.array((y - ya) / P.BLEND_LOW)))
-    if y <= yc:
-        return sf
-    if y <= yd:
-        return sf * (1.0 - float(_smoother(np.array((y - yc) / P.BLEND_HIGH))))
-    return 0.0
-
-
-def crown_drop(x: FloatArray | float) -> FloatArray:
-    """How much lower the top is at this X than in the middle."""
-    return P.CROWN * (np.asarray(x, dtype=np.float64) / P.CROWN_X) ** 2
-
+# ---- Top ----
 
 def top_z(x: FloatArray | float, y: FloatArray | float) -> FloatArray:
-    """Height of the top surface (before the edge blend and the pockets)."""
-    return profile_z(y) - crown_drop(x)
+    """Height of the top (it is flat; the chamfer round it is not counted)."""
+    return np.full(np.broadcast(np.asarray(x), np.asarray(y)).shape, P.TOP_Z, dtype=np.float64)
 
 
-def profile_points(x: float = 0.0, offset: float = 0.0) -> list[tuple[float, float]]:
-    """(Y, Z) points of the top's section at this X, for the CAD model's fit splines; with `offset`, the
-    section of the surface that far below the top along its normal (the cover's inner face)."""
-    y0 = -P.PLAN_B - P.PROFILE_OVERRUN
-    n = int(round(2.0 * (P.PLAN_B + P.PROFILE_OVERRUN) / P.PROFILE_STEP))
-    ys = np.linspace(y0, -y0, n + 1)
-    zs = top_z(x, ys)
-    if offset:
-        eps = 0.01
-        k = (top_z(x, ys + eps) - top_z(x, ys - eps)) / (2 * eps)
-        ln = np.sqrt(1.0 + k ** 2)
-        ys, zs = ys + offset * k / ln, zs - offset / ln
-    return [(float(a), float(b)) for a, b in zip(ys, zs)]
+def inner_top_z() -> float:
+    """The top's inner face."""
+    return P.TOP_Z - P.WALL
+
+
+def inner_chamfer() -> float:
+    """The inner chamfer that keeps the skin WALL thick under the outer 45° one."""
+    return P.TOP_CHAMFER - P.WALL * math.tan(math.radians(22.5))
 
 
 # ---- Frames and boxes ----
@@ -173,15 +109,9 @@ class OBox:
             inside &= np.abs(d @ np.array(axis)) <= half
         return inside
 
-    def grown(self, m: float, down_to: float | None = None) -> "OBox":
-        """The box `m` larger on every side; with down_to (world boxes only) its bottom goes down to that Z."""
-        h = (self.h[0] + m, self.h[1] + m, self.h[2] + m)
-        if down_to is None:
-            return OBox(self.name, self.f, h)
-        top = self.f.o[2] + h[2]
-        bottom = min(down_to, self.f.o[2] - h[2])
-        o = (self.f.o[0], self.f.o[1], (top + bottom) / 2)
-        return OBox(self.name, Frame(o, self.f.u, self.f.v, self.f.n), (h[0], h[1], (top - bottom) / 2))
+    def grown(self, m: float) -> "OBox":
+        """The box `m` larger on every side."""
+        return OBox(self.name, self.f, (self.h[0] + m, self.h[1] + m, self.h[2] + m))
 
 
 def world_box(name: str, x0: float, y0: float, z0: float, x1: float, y1: float, z1: float) -> OBox:
@@ -189,21 +119,11 @@ def world_box(name: str, x0: float, y0: float, z0: float, x1: float, y1: float, 
     return OBox(name, Frame(o, WORLD.u, WORLD.v, WORLD.n), ((x1 - x0) / 2, (y1 - y0) / 2, (z1 - z0) / 2))
 
 
+# ---- Screen ----
+
 def screen_frame() -> Frame:
-    """The plane of the screen pocket's floor (outer face), square to the top's normal at the window's centre;
-    v points up the slope, n out of the case."""
-    y = P.SCREEN_Y
-    z = float(top_z(0.0, y))
-    k = profile_slope(y)
-    ln = math.hypot(1.0, k)
-    v = (0.0, 1.0 / ln, k / ln)
-    n = (0.0, -k / ln, 1.0 / ln)
-    o = (0.0, y - P.POCKET_DEPTH * n[1], z - P.POCKET_DEPTH * n[2])
-    return Frame(o, (1.0, 0.0, 0.0), v, n)
-
-
-def screen_tilt_deg() -> float:
-    return math.degrees(math.atan(profile_slope(P.SCREEN_Y)))
+    """The top's outer face at the window's centre; v points to the back (towards the pin header), n up."""
+    return Frame((P.SCREEN_X, P.SCREEN_Y, P.TOP_Z), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 
 
 def oled_holes() -> list[tuple[float, float]]:
@@ -213,36 +133,83 @@ def oled_holes() -> list[tuple[float, float]]:
 
 
 def oled_frame() -> Frame:
-    """The OLED board's centre on the inner face of the bezel (glass side), in the screen's plane."""
+    """The OLED board's centre on the top's inner face (glass side), in the screen's plane."""
     f = screen_frame()
     return Frame(f.at(0.0, -P.OLED_AA_DY, -P.WALL), f.u, f.v, f.n)
 
 
+# ---- Boards ----
+
 def board_boxes() -> dict[str, P.Box]:
-    """The ESP32 and the TP4056 boards, as close to the side walls as their corners let them: the wall curves in
-    towards the board's ends, so the board's outer edge is 0.3 mm from the wall there (and the USB socket in the
-    middle at least 0.3 mm from it)."""
+    """The ESP32 and the TP4056 boards as world boxes (sx across, sy along Y): each lies lengthwise along Y with its
+    USB socket's mouth 0.3 mm from the back wall's inner face."""
     z0 = P.BASE_T + P.BOARD_LIFT
     out: dict[str, P.Box] = {}
-    for name, b, sign in (("esp", P.ESP_PCB, -1.0), ("tp", P.TP_PCB, 1.0)):
-        edge = min(wall_x(P.BOARD_Y - b.sy / 2, P.WALL), wall_x(P.BOARD_Y + b.sy / 2, P.WALL),
-                   wall_x(P.BOARD_Y, P.WALL) - P.USB_OVERHANG) - 0.3
-        out[name] = P.Box(b.sx, b.sy, b.sz, sign * (edge - b.sx / 2), P.BOARD_Y, z0)
+    for name, b, x in (("esp", P.ESP_PCB, P.ESP_X), ("tp", P.TP_PCB, P.TP_X)):
+        half = b.sy / 2
+        back = min(wall_y(x - half, P.WALL), wall_y(x + half, P.WALL)) - 0.3 - P.USB_OVERHANG
+        out[name] = P.Box(b.sy, b.sx, b.sz, x, back - b.sx / 2, z0)
     return out
 
 
 def usb_centres() -> dict[str, Vec3]:
     """Centre of each USB-C socket's mouth."""
-    out: dict[str, Vec3] = {}
-    for name, b in board_boxes().items():
-        sign = -1.0 if name == "esp" else 1.0
-        out[name] = (b.cx + sign * (b.sx / 2 + P.USB_OVERHANG), b.cy, b.z0 + b.sz + P.USB_H / 2)
-    return out
+    return {name: (b.cx, b.cy + b.sy / 2 + P.USB_OVERHANG, b.z0 + b.sz + P.USB_H / 2)
+            for name, b in board_boxes().items()}
 
+
+# ---- Battery ----
+
+def cell_bottom() -> float:
+    return P.BASE_T - P.CELL_SINK
+
+
+def cell_axis_z() -> float:
+    return cell_bottom() + P.CELL_D / 2
+
+
+def contact_faces() -> tuple[float, float]:
+    """X of the plates' inner faces: the - plate (with the spring) on the left, the + plate on the right."""
+    span = P.CELL_LEN + P.GAP_POS + P.GAP_NEG
+    return (-span / 2, span / 2)
+
+
+def cell_x() -> tuple[float, float]:
+    """X of the cell's ends: its - end on the spring, its + end GAP_POS from the right plate."""
+    right = contact_faces()[1]
+    return (right - P.GAP_POS - P.CELL_LEN, right - P.GAP_POS)
+
+
+def end_block_t() -> float:
+    """The end block from the plate's inner face outwards: the slot and the wall behind it."""
+    return P.CONTACT_SLOT + P.END_WALL
+
+
+def bay_half() -> float:
+    """X of the end blocks' outer faces."""
+    return contact_faces()[1] + end_block_t()
+
+
+def end_block_top() -> float:
+    """The end blocks' top: the plate stands on the base plate's top, its solder tab sticks out above them."""
+    return P.BASE_T + P.CONTACT[1]
+
+
+# ---- Encoder and switch ----
 
 def encoder_top() -> Vec3:
-    """Where the encoder's axis meets the inner face of the well floor (the top of the EC11 body)."""
-    return (P.KNOB_X, P.KNOB_Y, P.SEAT_Z - P.WALL)
+    """Where the encoder's axis meets the top's inner face (the top of the EC11 body)."""
+    return (P.KNOB_X, P.KNOB_Y, inner_top_z())
+
+
+def encoder_pcb_rect() -> tuple[float, float, float, float]:
+    """The KY-040 board in plan: x0, y0, x1, y1 (its length along ENC_HEADER_DIR)."""
+    hx, hy = P.ENC_HEADER_DIR
+    ax, ay, _ = encoder_top()
+    cx, cy = ax - P.ENC_AXIS_DY * hx, ay - P.ENC_AXIS_DY * hy
+    lx = P.ENC_PCB.sy if hx else P.ENC_PCB.sx
+    ly = P.ENC_PCB.sy if hy else P.ENC_PCB.sx
+    return (cx - lx / 2, cy - ly / 2, cx + lx / 2, cy + ly / 2)
 
 
 def switch_centre() -> Vec3:
@@ -250,29 +217,28 @@ def switch_centre() -> Vec3:
     return (wall_x(P.SWITCH_Y, P.WALL), P.SWITCH_Y, P.SWITCH_Z)
 
 
+# ---- The modules ----
+
 def parts() -> list[OBox]:
     """The modules as boxes, where they sit when the case is closed (the mock-ups of the CAD model)."""
     out: list[OBox] = []
-    h = P.HOLDER
-    hz = P.BASE_T - P.HOLDER_SINK
-    out.append(world_box("battery", -h.sx / 2, h.cy - h.sy / 2, hz, h.sx / 2, h.cy + h.sy / 2, hz + h.sz))
+    x0, x1 = cell_x()
+    r = P.CELL_D / 2
+    out.append(world_box("battery", x0, P.CELL_Y - r, cell_bottom(), x1, P.CELL_Y + r, cell_bottom() + P.CELL_D))
     for name, b in board_boxes().items():
         out.append(world_box(name, b.cx - b.sx / 2, b.cy - b.sy / 2, b.z0, b.cx + b.sx / 2, b.cy + b.sy / 2, b.z0 + b.sz))
-        sign = -1.0 if name == "esp" else 1.0
-        x_end = b.cx + sign * (b.sx / 2 + P.USB_OVERHANG)
-        x_in = x_end - sign * 7.4
-        out.append(world_box(name + "_usb", min(x_end, x_in), b.cy - 4.47, b.z0 + b.sz,
-                             max(x_end, x_in), b.cy + 4.47, b.z0 + b.sz + P.USB_H))
+        y_end = b.cy + b.sy / 2 + P.USB_OVERHANG
+        out.append(world_box(name + "_usb", b.cx - 4.47, y_end - 7.4, b.z0 + b.sz, b.cx + 4.47, y_end,
+                             b.z0 + b.sz + P.USB_H))
     ax, ay, az = encoder_top()
     out.append(world_box("encoder", ax - P.ENC_BODY.sx / 2, ay - P.ENC_BODY.sy / 2, az - P.ENC_BODY.sz,
                          ax + P.ENC_BODY.sx / 2, ay + P.ENC_BODY.sy / 2, az))
-    pcb_cy = ay - P.ENC_AXIS_DY
     pz = az - P.ENC_BODY.sz
-    out.append(world_box("encoder_pcb", ax - P.ENC_PCB.sx / 2, pcb_cy - P.ENC_PCB.sy / 2, pz - P.ENC_PCB.sz,
-                         ax + P.ENC_PCB.sx / 2, pcb_cy + P.ENC_PCB.sy / 2, pz))
+    ex0, ey0, ex1, ey1 = encoder_pcb_rect()
+    out.append(world_box("encoder_pcb", ex0, ey0, pz - P.ENC_PCB.sz, ex1, ey1, pz))
     f = oled_frame()
     g = P.OLED_GLASS
-    front = P.GLASS_POCKET_DEPTH   # the glass lies in the bezel's recess
+    front = P.GLASS_POCKET_DEPTH   # the glass lies in the recess in the top's inner face
     out.append(OBox("oled_glass", Frame(f.at(0.0, P.OLED_GLASS_DY, front - g.sz / 2), f.u, f.v, f.n),
                     (g.sx / 2, g.sy / 2, g.sz / 2)))
     pb = P.OLED_PCB
@@ -280,30 +246,47 @@ def parts() -> list[OBox]:
                     (pb.sx / 2, pb.sy / 2, pb.sz / 2)))
     sx, sy, sz = switch_centre()
     sb = P.SWITCH_BODY
-    out.append(world_box("switch", sx - sb[1], sy - sb[0] / 2, sz - sb[2] / 2, sx, sy + sb[0] / 2, sz + sb[2] / 2))
+    # 0.15 mm off the wall: the inner face is a fit spline, the plan's offset only near it
+    out.append(world_box("switch", sx - sb[1] - 0.15, sy - sb[0] / 2, sz - sb[2] / 2, sx - 0.15, sy + sb[0] / 2,
+                         sz + sb[2] / 2))
     return out
 
 
 def keepouts(margin: float = 1.0) -> list[OBox]:
-    """Where nothing of the cover may be: the modules with their wires and a margin, the base plate's cradle and
+    """Where nothing of the cover may be: the modules with their wires and a margin, the base plate's bay and
     platforms, and the way the base goes in (straight up) and the cover's modules go in (from below)."""
     m = margin
     out: list[OBox] = []
-    h = P.HOLDER
-    cw = P.CRADLE_WALL
-    out.append(world_box("battery", -h.sx / 2 - cw, h.cy - h.sy / 2 - cw, -1.0,
-                         h.sx / 2 + cw, h.cy + h.sy / 2 + cw, P.BASE_T - P.HOLDER_SINK + h.sz).grown(m))
+    r = P.CELL_D / 2
+    half = bay_half()
+    out.append(world_box("battery", -half, P.CELL_Y - r, -1.0, half, P.CELL_Y + r,
+                         cell_bottom() + P.CELL_D).grown(m))
+    # the end blocks with the contact plates' solder tabs and wires above them
+    bw = P.END_BLOCK_W / 2
+    inner = contact_faces()[1] - P.CONTACT_LIP
+    for sign in (-1.0, 1.0):
+        x0, x1 = sorted((sign * inner, sign * half))
+        out.append(world_box("battery_end", x0, P.CELL_Y - bw, -1.0, x1, P.CELL_Y + bw,
+                             end_block_top() + P.CONTACT_TAB).grown(m))
     for name, b in board_boxes().items():
-        out.append(world_box(name, b.cx - b.sx / 2 - P.USB_OVERHANG - 2.0, b.cy - b.sy / 2 - 2.0, -1.0,
-                             b.cx + b.sx / 2 + P.USB_OVERHANG + 2.0, b.cy + b.sy / 2 + 2.0,
+        out.append(world_box(name, b.cx - b.sx / 2 - 2.0, b.cy - b.sy / 2 - 2.0, -1.0,
+                             b.cx + b.sx / 2 + 2.0, b.cy + b.sy / 2 + P.USB_OVERHANG + 2.0,
                              b.z0 + b.sz + P.BOARD_PARTS_H).grown(m))
     ax, ay, az = encoder_top()
-    pcb_cy = ay - P.ENC_AXIS_DY
+    ex0, ey0, ex1, ey1 = encoder_pcb_rect()
     pz = az - P.ENC_BODY.sz - P.ENC_PCB.sz
-    out.append(world_box("encoder", ax - P.ENC_PCB.sx / 2, pcb_cy - P.ENC_PCB.sy / 2, -1.0,
-                         ax + P.ENC_PCB.sx / 2, pcb_cy + P.ENC_PCB.sy / 2, az).grown(m))
-    out.append(world_box("encoder_header", ax - P.ENC_PCB.sx / 2, pcb_cy + P.ENC_PCB.sy / 2 - 1.0, -1.0,
-                         ax + P.ENC_PCB.sx / 2, pcb_cy + P.ENC_PCB.sy / 2 + P.ENC_HEADER_LEN, pz + 4.0).grown(m))
+    out.append(world_box("encoder", ex0, ey0, pz - 2.0, ex1, ey1, az).grown(m))
+    # the header and its wires beyond the board's end, as deep as the pins below the board
+    hx, hy = P.ENC_HEADER_DIR
+    if hx:
+        xe = ex1 if hx > 0 else ex0
+        hb = world_box("encoder_header", min(xe, xe + hx * P.ENC_HEADER_LEN), ey0, pz - 3.0,
+                       max(xe, xe + hx * P.ENC_HEADER_LEN), ey1, pz + 4.0)
+    else:
+        ye = ey1 if hy > 0 else ey0
+        hb = world_box("encoder_header", ex0, min(ye, ye + hy * P.ENC_HEADER_LEN), pz - 3.0,
+                       ex1, max(ye, ye + hy * P.ENC_HEADER_LEN), pz + 4.0)
+    out.append(hb.grown(m))
     f = oled_frame()
     pb = P.OLED_PCB
     depth = P.OLED_STACK + 2.0
