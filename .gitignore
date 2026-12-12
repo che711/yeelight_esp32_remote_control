@@ -4,3 +4,6 @@
 .vscode/launch.json
 .vscode/ipch
 __pycache__/
+
+# SolidCraft lock files of open designs
+.~*.lock
