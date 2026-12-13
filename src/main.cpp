@@ -5,6 +5,7 @@
 #include <Update.h>
 #include <ArduinoOTA.h>
 #include <esp_ota_ops.h>
+#include <esp_system.h>
 #include <driver/usb_serial_jtag.h>
 #include <map>
 #include "config.h"
@@ -16,7 +17,7 @@
 // Firmware version, shown on the page next to the title. Change it with every release
 // (or pass -DFW_VERSION=\"x.y.z\" in build_flags).
 #ifndef FW_VERSION
-#define FW_VERSION "1.7.4"
+#define FW_VERSION "1.7.5"
 #endif
 
 // The password for /api/*: set it in config.h or build_flags; empty - no password
@@ -404,6 +405,22 @@ String jsonEscape(const String &in) {
   return out;
 }
 
+// Why the board started last time: a brown-out means the supply voltage sagged (a weak cell, thin wires)
+const char *resetReasonText() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:   return "power-on";
+    case ESP_RST_EXT:       return "reset pin";
+    case ESP_RST_SW:        return "reboot (button, update)";
+    case ESP_RST_PANIC:     return "crash (panic)";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:       return "watchdog (hang)";
+    case ESP_RST_DEEPSLEEP: return "wake from deep sleep";
+    case ESP_RST_BROWNOUT:  return "brown-out (voltage sagged)";
+    default:                return "other";
+  }
+}
+
 // Board and load information for the System block
 void handleSystem() {
   float temp = temperatureRead();
@@ -421,6 +438,8 @@ void handleSystem() {
   const esp_partition_t *run = esp_ota_get_running_partition();
   j += ",\"slot\":\"" + String(run ? run->label : "?") + "\"";  // app0 / app1: changes after every update
   j += ",\"uptime\":" + String(millis() / 1000);
+  j += ",\"reset\":\"" + String(resetReasonText()) + "\"";
+  j += ",\"reset_code\":" + String((int)esp_reset_reason());
   j += ",\"busy\":" + String(busyPct);
   j += ",\"temp\":" + (isnan(temp) ? String("null") : String(temp, 1));
   j += ",\"ssid\":\"" + jsonEscape(WiFi.SSID()) + "\"";
@@ -950,6 +969,9 @@ void onWifiEvent(arduino_event_id_t event, arduino_event_info_t info) {
 void connectWifi() {
   WiFi.onEvent(onWifiEvent);
   WiFi.mode(WIFI_STA);
+  // No modem sleep: with it the radio dozes between the router's beacons, requests wait up to 300 ms and some
+  // are lost - the page "does not answer" now and then. Costs current: about 2x shorter on a battery.
+  WiFi.setSleep(false);
   WiFi.setHostname(WIFI_HOSTNAME);  // this is how the board appears in the router's list
   WiFi.setTxPower(WIFI_POWER_8_5dBm);  // on this board the radio does not work at full power
   WiFi.begin(WIFI_SSID, WIFI_PASS);
@@ -1003,7 +1025,7 @@ void setup() {
   // so during the first second it is not trusted.
   while (!Serial && millis() - t0 < 8000 && (millis() < 1000 || usb_serial_jtag_is_connected())) delay(10);
   if (Serial) delay(500);
-  Serial.println("\nstart");
+  Serial.printf("\nstart, reason: %s (%d)\n", resetReasonText(), (int)esp_reset_reason());
 
   prefs.begin("lamp", false);  // memory for scenes
   panelBegin();  // encoder and screen (panel.h); the screen shows "connecting" while Wi-Fi connects

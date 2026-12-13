@@ -12,7 +12,7 @@ The project exists because the original remote was lost. The Yeelight cloud is n
 - **Backlight settings (collapsed):** "Lock color" (stops an effect on the current color), effect speed, "Brightness swing" for color cycling, color and saturation. The backlight brightness is always 100%.
 - **Sleep timer:** the backlight fades out over the chosen time (up to 120 minutes on the page, up to 240 through the API).
 - **Scenes:** up to 8 saved backlight settings, stored in the board's memory and kept across reboots.
-- **System block:** firmware version and build date, chip, memory, server load, temperature, Wi-Fi, IP, board reboot. The version is also shown next to the page title.
+- **System block:** firmware version and build date, chip, uptime and why the board last started (power-on, reboot, crash, watchdog, brown-out), memory, server load, temperature, Wi-Fi (with the number of drops), IP, board reboot. The version is also shown next to the page title.
 - **Terminal API block:** ready-made `curl` commands with a copy button.
 - **Home-screen app:** "Add to Home Screen" on a phone gives the remote its own icon and opens it without the browser bar.
 - **Firmware update over Wi-Fi:** from the System block (pick `firmware.bin`) or from PlatformIO (`pio run -e ota -t upload`).Also use the command 'pio run -e ota -t upload --upload-port <your_ip_address_here>'
@@ -204,13 +204,15 @@ Why it is wired this way:
 
 **Charging indicator (optional):** the board shows "charging" when it sees the TP4056's `CHRG` pin pulled low. The module has no pad for it: solder a thin wire to pin 7 of the TP4056 chip (counting from the dot; this pin also goes to the red LED) and connect it to a free board pin, for example GPIO20, then set `BATT_CHRG_PIN 20`. Without it the charge level is still shown.
 
-**How long a cell lasts:** the board keeps Wi-Fi on all the time, so it is days, not weeks. An ESP32 on Wi-Fi usually draws 50-100 mA, so a 3000 mAh cell lasts about 30-60 hours (not measured on this board). The screen turns off by itself (`SCREEN_SLEEP_S`), which helps a little.
+**How long a cell lasts:** the board keeps Wi-Fi on all the time, with the Wi-Fi power saving (modem sleep) off: with it the radio dozes between the router's beacons, and the page answered with delays of up to 300 ms or not at all now and then. So it is days, not weeks. An ESP32 with the radio always on usually draws 70-100 mA, so a 3000 mAh cell lasts about 30-40 hours (not measured on this board). The screen turns off by itself (`SCREEN_SLEEP_S`), which helps a little.
 
 **When the cell is empty** (below 3.35 V for 30 s), the screen shows "Battery empty / charge it" for 3 s and the board goes to deep sleep: Wi-Fi, the page and the encoder stop. This keeps the cell from running down to the protection's cut-off, and the board from restarting again and again on a sagging voltage. In deep sleep:
 
 - every 10 minutes the board wakes for about a second and measures the cell. Once it is above 3.6 V (the cell was charged), the board starts as usual by itself;
 - a press of the encoder button starts the board at once. If the cell is still below 3.35 V, it shows "Battery empty" and sleeps again;
 - turning the switch off and on starts it too.
+
+**The board stops answering on the battery?** Open the System block afterwards. "Last start: brown-out" (or an uptime that started anew) means the voltage sagged under the Wi-Fi load: check that the diode is a Schottky one, make the wires from the cell short and thick, and put a 220-470 µF capacitor between the board's `5V` and `GND`. A growing number of Wi-Fi drops means the connection to the router broke.
 
 If the board resets because the voltage sagged (a weak cell under the Wi-Fi load) and the cell is below 3.6 V at rest, it goes to sleep at once too, instead of restarting over and over.
 

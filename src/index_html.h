@@ -278,6 +278,7 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
     <div class="kv"><span>Firmware version</span><span id="sys_version">—</span></div>
     <div class="kv"><span>Board</span><span id="sys_chip">—</span></div>
     <div class="kv"><span>Uptime</span><span id="sys_uptime">—</span></div>
+    <div class="kv"><span>Last start</span><span id="sys_reset">—</span></div>
     <div class="kv"><span>Memory (heap)</span><span id="sys_heap">—</span></div>
     <div class="bar"><i id="sys_heap_bar"></i></div>
     <div class="kv"><span>Minimum free memory</span><span id="sys_heap_min">—</span></div>
@@ -1090,6 +1091,7 @@ function loadSystem() {
       showVersion(j);
       $('sys_chip').textContent = j.chip + ', ' + j.cores + (j.cores === 1 ? ' core, ' : ' cores, ') + j.cpu_mhz + ' MHz';
       $('sys_uptime').textContent = fmtUptime(j.uptime);
+      if (j.reset) $('sys_reset').textContent = j.reset === 'other' ? 'other (code ' + j.reset_code + ')' : j.reset;
       const used = j.heap_total - j.heap_free;
       $('sys_heap').textContent = 'used ' + kb(used) + ' of ' + kb(j.heap_total);
       setBar('sys_heap_bar', used / j.heap_total * 100);
@@ -1113,7 +1115,8 @@ function loadSystem() {
         $('sys_batt').textContent = (j.batt_mv / 1000).toFixed(2) + ' V, ' + j.batt_pct + '%' + (j.batt_chg ? ', charging' : '');
         setBar('sys_batt_bar', j.batt_pct);
       }
-      $('sys_wifi').textContent = j.ssid + ', ' + j.rssi + ' dBm (' + wifiQuality(j.rssi) + ')';
+      $('sys_wifi').textContent = j.ssid + ', ' + j.rssi + ' dBm (' + wifiQuality(j.rssi) + ')' +
+        (j.wifi_drops ? ', drops: ' + j.wifi_drops + ' (reason ' + j.wifi_reason + ')' : '');
       $('sys_ip').textContent = j.ip;
       $('sys_mac').textContent = j.mac;
       if (j.slot) $('sys_slot').textContent = 'running from ' + j.slot;
