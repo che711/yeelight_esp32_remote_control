@@ -5,3 +5,6 @@ out/build*.json
 out/*.sc
 out/*.sc.bak
 out/cover_noribs.stl
+
+# the Python environment for these scripts (python3 -m venv .venv; .venv/bin/pip install -r requirements.txt)
+.venv/

@@ -4,8 +4,9 @@ Coordinates: X to the right, Y to the back (the user sits at -Y), Z up. Z = 0 is
 and of the cover's rim; the rubber feet stand below it.
 
 The layout: a low case with a flat top. The 18650 cell lies along X at the front, the two boards stand behind
-it with their USB-C sockets in the back wall (the cables leave away from the user). Over the boards, in one row
-along X, are the screen (left, over the ESP32) and the knob (right, its encoder over the TP4056).
+it, left of the middle, with their USB-C sockets towards the back wall; only the ESP32's has an opening. Right of
+them the DC jack for charging goes through the back wall (the cables leave away from the user). Over the boards,
+in one row along X, are the screen (left, over the ESP32) and the knob (right, its encoder over the DC jack).
 
 The module sizes are typical ones. Measure your modules with calipers and change the numbers here before
 printing: boards of the same name differ by a millimetre or two from seller to seller.
@@ -54,10 +55,10 @@ NUT_RECESS_D = 15.0    # under the knob: room for the nut, the washer and the bu
 NUT_RECESS_H = 4.5
 KNOB_DISH = 1.2        # finger dish in the knob's top
 KNOB_FLUTES = 24       # grip grooves round the knob
-SHAFT_D = 6.0          # encoder shaft
-SHAFT_FLAT = 4.5       # across the flat of a D shaft
+SHAFT_D = 6.0          # encoder shaft: a plain round one (this encoder has no D flat)
 SHAFT_LEN = 12.5       # how deep the shaft can go into the knob
-SHAFT_FIT = 0.15       # radial play of the bore
+SHAFT_FIT = 0.0        # radial play of the bore: none. A round shaft has nothing to drive the knob but friction, and a
+                       # printed hole comes out 0.1-0.2 mm under size, so a nominal 6.0 bore is a press fit
 
 # ---- Screen (0.96" OLED SSD1306 128x64, I2C, 4 pins), flat under the top; its pin header to the back ----
 SCREEN_X = -15.0       # the window's centre
@@ -83,22 +84,38 @@ PIN_TIP = 0.4          # chamfer of the pins' tips
 OLED_STACK = 4.5       # depth under the top's inner face: glass, board, parts on its back
 OLED_HEADER = (6.0, 9.0)  # the pin header's strip along the board's back edge and how deep its wires go
 
-# ---- Boards on the base plate: they lie flat, lengthwise along Y, their USB-C sockets in the back wall ----
+# ---- Boards on the base plate: they lie flat, lengthwise along Y, their USB-C sockets towards the back wall ----
 ESP_PCB = Box(25.5, 18.0, 1.0)        # Waveshare ESP32-C6-Zero: length (socket end), width, thickness
 TP_PCB = Box(28.0, 17.6, 1.6)         # TP4056 with protection, USB-C version
-ESP_X = -14.0          # the boards' centres along X: the ESP32 under the screen, the TP4056 under the encoder
-TP_X = 16.0
+# The boards' centres along X. Both sit left of the middle so the DC jack (below) has the back wall at DC_X to itself:
+# the ESP32 as far left as the back-left screw boss lets it (1 mm off it), the TP4056 0.8 mm right of the ESP32 and
+# about 2 mm left of the jack's nut. Before, the TP4056 sat at +16 under the encoder, where the jack is now.
+ESP_X = -20.0
+TP_X = -1.4
 USB_OVERHANG = 0.9     # the socket sticks out past the board's edge
 USB_H = 3.2            # socket height above the board
-BOARD_LIFT = 2.0       # the boards' bottom above the base plate (a platform: the USB openings move up)
+BOARD_LIFT = 0.0       # the boards lie on the base plate: the seats (a 2 mm ring with a lip) are gone
 BOARD_PARTS_H = 4.0    # parts and wires above the board
-USB_CUT_W = 13.0       # opening in the wall for a USB-C plug (the plug's overmould is about 12 x 6.5)
-USB_CUT_H = 7.5
-BOARD_FIT = 0.3        # play round a board in its seat
-SEAT_RING_T = 1.6      # the seat: a ring under the board's edge, BOARD_LIFT high, with a lip round it
-SEAT_LEDGE = 1.0       # how far the ring reaches under the board
-SEAT_LIP = 1.0
+USB_OPEN = ("esp",)    # the boards whose USB-C socket gets an opening: the TP4056 charges from the DC jack now
+# The opening fits the socket (8.94 x 3.26) with 0.3 mm round it. The socket's mouth is 0.3 mm behind a 2 mm wall,
+# so a plug's overmould would stop 2.3 mm short of the 6.6 mm it needs; a recess from outside lets it in to 0.9 mm
+# of the mouth. The old opening was one 13 x 7.5 hole for the overmould: it fitted every plug but looked too big.
+USB_CUT_W = 9.6
+USB_CUT_H = 4.0
+USB_RECESS = (12.5, 7.0, 1.4)   # for the plug's overmould (about 12 x 6.5): width, height, depth from outside
 VENT = (11.0, 1.6)     # slots in the base under the boards (the TP4056 warms up while charging): along X, along Y
+
+# ---- DC jack 5.5 x 2.1 (charging) in the back wall, where the TP4056's USB-C was ----
+DC_HOLE_D = 10.0       # panel hole for the jack's thread
+DC_X = 16.0
+# Height of the axis: the nut (DC_NUT_D) must clear the base plate (top at BASE_T) and the jack's body (DC_BODY_D)
+# must pass under the cover's encoder_back rib (its lower edge 14.8-16.9 mm over x 11-21) and, if longer than
+# 11 mm, under the encoder's board (13.8): 9.3 leaves 0.4 mm over the plate and 0.5 mm under the rib.
+DC_Z = 9.3
+DC_NUT_D = 13.0        # nut across its corners (assumed: measure the jack and change these three)
+DC_NUT_T = 2.5
+DC_BODY_D = 10.0       # the body behind the nut, from the wall's inner face
+DC_BODY_LEN = 11.0
 
 # ---- Battery: a bare 18650 cell between two contact plates, lying along X at the front ----
 # The base plate carries it: an end block at each side with a slot for a contact plate (the flat one for +, the
