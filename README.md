@@ -18,6 +18,7 @@ The project exists because the original remote was lost. The Yeelight cloud is n
 - **Firmware update over Wi-Fi:** from the System block (pick `firmware.bin`) or from PlatformIO (`pio run -e ota -t upload`).Also use the command 'pio run -e ota -t upload --upload-port <your_ip_address_here>'
 - **Panel on the board (optional):** a rotary encoder turns the main light brightness and switches everything off with a press; a small screen shows the board's address and the state of both lights. See [Panel: encoder and screen](#panel-encoder-and-screen).
 - **Battery (optional):** the board runs from an 18650 cell charged by a TP4056 module; the screen and the System block show the charge. See [Battery: 18650 and TP4056](#battery-18650-and-tp4056).
+- **Sleep on the battery:** after 2 minutes without use the board goes to light sleep, after 30 minutes to deep sleep; a turn or a press of the knob wakes it. See [Sleep](#sleep).
 - **Protection:** other web sites cannot switch the lamp through your browser; an optional password (`API_TOKEN`) for the page and the API.
 
 The effects run on the lamp itself; the board only starts them. At any moment the whole backlight shows one color: the lamp cannot show different colors along its length.
@@ -90,9 +91,9 @@ The board works without them; if they are connected, the lamp can be controlled 
 | Short press | Everything off. If everything is already off: both lights on (main light at its last brightness), like "Turn everything off / on" on the page. |
 | Long press (0.7 s) | Backlight on / off. |
 
-The screen shows the board's address (open it in a browser), the battery charge in the top right corner (if a battery is measured), the main light (`off` or brightness with a bar), the backlight (`off`, `color`, the effect's name or the sleep timer) and a status line: `lamp: ok`, `lamp: no reply`, `lamp: waiting`, `no Wi-Fi` or what the last press did. While the knob turns, the screen shows the brightness in large digits.
+The screen shows the board's address (open it in a browser), the battery icon in the top right corner (if a battery is measured), the main light (`off` or brightness with a bar), the backlight (`off`, `color`, the effect's name or the sleep timer), the battery (`Batt`: the charge in percent and the cell's voltage, `charging` while the TP4056 charges if `BATT_CHRG_PIN` is wired, `no cell` when the switch is off; only with `BATT_ENABLED 1`) and a status line: `lamp: ok`, `lamp: no reply`, `lamp: waiting`, `no Wi-Fi` or what the last press did. While the knob turns, the screen shows the brightness in large digits.
 
-The screen turns off 30 s after the last turn or press, so the picture does not burn into the OLED. Any turn or press turns it on again and acts at once. While the screen is off the panel sends the lamp nothing; while it is on, it reads the lamp's state when the kept one is older than 30 s, like an open page.
+The screen turns off 30 s after the last turn or press, so the picture does not burn into the OLED. Any turn or press turns it on again and acts at once. On the battery the board also sleeps after a while without use, and the knob wakes it: see [Sleep](#sleep). While the screen is off the panel sends the lamp nothing; while it is on, it reads the lamp's state when the kept one is older than 30 s, like an open page.
 
 The knob does not send every click: the lamp takes at most 36 commands a minute from the board. While the knob turns, the brightness goes to the lamp at most every 2 s; when it stops, the last value goes after 0.3 s.
 
@@ -204,7 +205,7 @@ Why it is wired this way:
 
 **Charging indicator (optional):** the board shows "charging" when it sees the TP4056's `CHRG` pin pulled low. The module has no pad for it: solder a thin wire to pin 7 of the TP4056 chip (counting from the dot; this pin also goes to the red LED) and connect it to a free board pin, for example GPIO20, then set `BATT_CHRG_PIN 20`. Without it the charge level is still shown.
 
-**How long a cell lasts:** the board keeps Wi-Fi on all the time, with the Wi-Fi power saving (modem sleep) off: with it the radio dozes between the router's beacons, and the page answered with delays of up to 300 ms or not at all now and then. So it is days, not weeks. An ESP32 with the radio always on usually draws 70-100 mA, so a 3000 mAh cell lasts about 30-40 hours (not measured on this board). The screen turns off by itself (`SCREEN_SLEEP_S`), which helps a little.
+**How long a cell lasts:** while the board is awake it keeps Wi-Fi on, with the Wi-Fi power saving (modem sleep) off: with it the radio dozes between the router's beacons, and the page answered with delays of up to 300 ms or not at all now and then. An ESP32 with the radio on usually draws 70-100 mA, so awake all the time a 3000 mAh cell would last about 30-40 hours (not measured on this board). That is why on the battery the board sleeps when nobody uses it (see [Sleep](#sleep)): then the cell lasts as long as the board is used, plus about a milliamp in deep sleep.
 
 **When the cell is empty** (below 3.35 V for 30 s), the screen shows "Battery empty / charge it" for 3 s and the board goes to deep sleep: Wi-Fi, the page and the encoder stop. This keeps the cell from running down to the protection's cut-off, and the board from restarting again and again on a sagging voltage. In deep sleep:
 
@@ -232,11 +233,46 @@ Defaults are in `src/battery.h`. Without `BATT_ENABLED 1` the board measures not
 #define BATT_CHECK_MIN 10    // in deep sleep the cell is measured this often, minutes
 ```
 
-The encoder button wakes the board only on GPIO0-GPIO7 (`ENC_PIN_SW`, GPIO2 by default): other pins cannot wake the ESP32-C6 from deep sleep.
+The encoder button wakes the board only on GPIO0-GPIO7 (`ENC_PIN_SW`, GPIO2 by default): other pins cannot wake the ESP32-C6 from deep sleep. From this sleep only the button wakes it, not a turn: a knob bumped in a bag would start the board on an empty cell again and again.
 
 **Calibration:** measure the cell with a multimeter (switch on) and compare it with the voltage in the System block. If they differ, set `BATT_SCALE` to `2.0 * <multimeter> / <page>`. Resistors have a tolerance of 1-5%, so a difference of a few hundredths of a volt is normal.
 
 The charge level comes from the voltage and is approximate: under the Wi-Fi load the voltage sags a little, and while the cell charges it reads higher than it is. The monitor prints the voltage every 10 s: `Wi-Fi ok, page: http://..., battery 3.92 V 72%`.
+
+## Sleep
+
+On the battery the board sleeps when nobody uses it: Wi-Fi with the radio on takes 70-100 mA, the cell would last only a day or two. "Use" is a turn or a press of the knob and any request to the board: the page, `curl`, a firmware update.
+
+| After this long without use | The board | What wakes it | After the wake |
+| --- | --- | --- | --- |
+| 2 min (`LIGHT_SLEEP_S`) | **Light sleep.** The screen and Wi-Fi are off, the board keeps its memory (the effect started from it, the counters in the System block). | A turn or a press: within a few milliseconds. | Wi-Fi is back in 1-3 s (the screen shows `waking up...`). The turn or press that woke the board is then carried out: turn the knob and the brightness changes once Wi-Fi is back. |
+| 30 min (`DEEP_SLEEP_MIN`), light sleep counted | **Deep sleep.** Almost everything is off. | A turn or a press. | The board starts anew, like after switching it on: about 3-5 s until the screen shows the lamp. The turn or press that woke it only wakes it; turns made while it connects are carried out once it is connected. |
+
+While the board sleeps, the page and the API do not answer: the page says the board did not respond. Turn the knob, and in a few seconds the page works again. An open page keeps the board awake (it asks for the state every 15 s); a page in a hidden tab or a phone app in the background does not.
+
+The board does not sleep:
+
+- while its USB port is connected to a computer (it then runs from USB);
+- while the TP4056 charges, if `BATT_CHRG_PIN` is wired;
+- without a cell (or with the switch off), and with `BATT_ENABLED 0`: it then runs from a USB power supply;
+- with `PANEL_ENABLED 0`: nothing could wake it.
+
+The empty-cell sleep (see [Battery](#battery-18650-and-tp4056)) works as before and goes first.
+
+The System block shows how many light sleeps there were since the start next to the uptime; "Last start: wake from deep sleep" means the board was woken from deep sleep.
+
+### Sleep settings in `config.h`
+
+Defaults are in `src/power.h`.
+
+```cpp
+#define LIGHT_SLEEP_S  120   // light sleep after this many seconds without use; 0 - no light sleep
+#define DEEP_SLEEP_MIN 30    // deep sleep after this many minutes without use; 0 - never
+```
+
+With `LIGHT_SLEEP_S 0` the board goes straight to deep sleep after `DEEP_SLEEP_MIN`. Light sleep can be woken by the encoder on any pin; deep sleep only by GPIO0-GPIO7, which the default `ENC_PIN_A`, `ENC_PIN_B` and `ENC_PIN_SW` (GPIO0, 1, 2) are. With all three on other pins the board uses light sleep only.
+
+Each encoder pin wakes the board when it leaves the level it had when the board fell asleep, so an encoder that rests with a line pulled low (some half-step ones) works too. Such a line draws about 0.3 mA through the module's 10 kΩ pull-up all the time; turn the knob one click to stop it.
 
 ## Enclosure (3D print)
 
@@ -423,6 +459,7 @@ The workflow `.github/workflows/ci.yml` runs on every push and pull request:
 │   ├── main.cpp               firmware: lamp connection, API, effects, scenes
 │   ├── panel.h, panel.cpp     encoder and screen on the board, their pins and options
 │   ├── battery.h, battery.cpp the 18650 voltage and the TP4056 charging signal
+│   ├── power.h, power.cpp     light and deep sleep without use, woken by the encoder
 │   ├── index_html.h           the web page as one string (HTML, CSS, JS)
 │   ├── icons.h                the app icons (generated by tools/make_icons.py)
 │   └── config.h               your Wi-Fi and lamp settings (not committed)
@@ -455,6 +492,8 @@ The version is the `FW_VERSION` define at the top of `src/main.cpp` (format `x.y
 ## Known limitations
 
 - The board speaks plain HTTP: the password travels over your Wi-Fi unencrypted.
+- On the battery the page does not answer while the board sleeps (see [Sleep](#sleep)): the board cannot keep Wi-Fi connected in light sleep. The Arduino build of the ESP-IDF has its automatic light sleep (which keeps Wi-Fi) turned off, and turning it on means rebuilding the framework.
+- The sleep current has not been measured on this board.
 - After the board reboots, a running effect is shown on the page as "Rainbow": the lamp does not say which effect is running.
 - Sunset turns the backlight off at the end, sunrise stays on the last color. The sleep timer fades in the color set on the sliders.
 - Not verified on a real lamp: long effect chains (campfire, storm, garland, police, lava, ocean), long sunset and sunrise durations (up to 30 minutes), the sleep timer up to 120 minutes, the `/api/scene` reply, and the `bg_flowing`, `bg_rgb` and `main_power` properties in `get_prop`. If the lamp replies with anything other than "ok", send the lines from the serial monitor: the command (`->`) and the reply (`<-`). Every line carries the board's uptime in milliseconds, and the command line also shows how long it waited for its turn (`waited`), so you can see where the time goes.

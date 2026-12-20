@@ -44,3 +44,6 @@ void batteryView(BatteryView &b);  // the last measurement
 bool batteryWokeStillLow();        // a check wake-up from deep sleep and the cell is still not charged
 bool batteryEmpty();               // the cell is empty (and the board is not on USB from a computer): time to sleep
 void batterySleep();               // deep sleep until a check finds the cell charged, or the encoder button is pressed
+// Sleep without use (power.h): the board runs from the cell - a cell is measured, it does not charge
+// and the board is not on USB from a computer
+bool batteryPowered();

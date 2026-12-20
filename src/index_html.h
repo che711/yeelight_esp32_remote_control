@@ -1090,7 +1090,9 @@ function loadSystem() {
     .then(j => {
       showVersion(j);
       $('sys_chip').textContent = j.chip + ', ' + j.cores + (j.cores === 1 ? ' core, ' : ' cores, ') + j.cpu_mhz + ' MHz';
-      $('sys_uptime').textContent = fmtUptime(j.uptime);
+      // Light sleep: the board was asleep part of this time (the counter is there from firmware 1.8.0)
+      $('sys_uptime').textContent = fmtUptime(j.uptime) +
+        (j.light_sleeps ? ', light sleeps: ' + j.light_sleeps : '');
       if (j.reset) $('sys_reset').textContent = j.reset === 'other' ? 'other (code ' + j.reset_code + ')' : j.reset;
       const used = j.heap_total - j.heap_free;
       $('sys_heap').textContent = 'used ' + kb(used) + ' of ' + kb(j.heap_total);
@@ -1301,12 +1303,14 @@ loadScenes();
 renderApi();
 renderApiNow();
 refresh();
-setInterval(() => { if (!stateLoaded) refresh(); }, 3000);  // until the lamp has replied, keep trying
-setInterval(refresh, 15000);
+// A hidden tab does not ask: on the battery every request keeps the board awake (light sleep, power.h),
+// and a tab forgotten on a computer would never let it sleep
+setInterval(() => { if (!stateLoaded && !document.hidden) refresh(); }, 3000);  // until the lamp has replied, keep trying
+setInterval(() => { if (!document.hidden) refresh(); }, 15000);
 // The app was brought back from the background (or the tab shown again): the lamp may have changed meanwhile
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(true); });
 setTimeout(loadSystem, 3000);  // let the lamp state be read first
-setInterval(loadSystem, 5000);
+setInterval(() => { if (!document.hidden) loadSystem(); }, 5000);
 </script>
 </body>
 </html>
