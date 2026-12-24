@@ -8,7 +8,8 @@ the parts for printing.
 Writes to out/:
   enclosure.sc       the SolidCraft design with its history (open it in SolidCraft)
   enclosure.step     cover, base and knob; assembly.step - with the modules' mock-ups
-  cover.stl, base.stl, knob.stl  laid on their print faces (the cover on its top, the knob on its bottom)
+  cover.stl, base_v2.stl, knob.stl  laid on their print faces (the cover on its top, the knob on its bottom);
+                     base.stl is the first base, a flat plate: this script no longer makes it
   enclosure.3mf      all three parts laid on their print faces
   cover_model.stl    the cover where the model has it (for verify_fea.py); cover_noribs.stl (--no-ribs) the same
                      without the ribs
@@ -105,11 +106,11 @@ def xz_plane(y: float) -> Json:
 
 # ---- Cover ----
 
-def plan_prism(s: Script, inset: float, z0: float, body: str, height: float) -> None:
+def plan_prism(s: Script, inset: float, z0: float, body: str, height: float, **params: Any) -> None:
     n = s.sketch(xy_plane(z0), "Plan")
     s.c("sketch.spline.fit_point", points=[list(p) for p in S.plan_points(inset)], periodic=True)
     s.done()
-    s.c("solid.extrude", sketch=n, distance=mm(height), body_name=body)
+    s.c("solid.extrude", sketch=n, distance=mm(height), body_name=body, **params)
 
 
 def load_ribs() -> list[Json]:
@@ -198,7 +199,7 @@ def vents(s: Script, body: str) -> None:
     planes = {"back": xz_plane(S.wall_y(0.0, P.WALL / 2)), "left": yz_plane(-S.wall_x(0.0, P.WALL / 2)),
               "right": yz_plane(S.wall_x(0.0, P.WALL / 2)),
               # sketch x along world Y, sketch y along world X
-              "base": plane((0.0, 0.0, P.BASE_T / 2), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0))}
+              "base": plane((0.0, 0.0, P.BASE_T / 2 - P.BASE_DROP), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0))}
     for name, wall, a0, z0, drop, run, count in P.VENT_GROUPS:
         if (wall == "base") != (body == "Base"):
             continue
@@ -257,7 +258,7 @@ def screen(s: Script, body: str) -> None:
 
 
 def bosses(s: Script) -> list[str]:
-    """The screw bosses: columns from the base plate up through the skin, each with a web to the nearest wall so no
+    """The screw bosses: columns from BASE_T up through the skin, each with a web to the nearest wall so no
     thin slit is left between them. Cut out of the inner body, so only the part inside the cavity stays."""
     names: list[str] = []
     # one body per boss: an extrude of disjoint profiles makes a body of each
@@ -294,70 +295,86 @@ def cell_pads(s: Script) -> list[str]:
     return names
 
 
-# ---- Base plate ----
+# ---- Base ----
 
 def base(s: Script) -> None:
+    """A tray that continues the cover's walls down: the floor, the walls, a lip inside the cover's rim and a post
+    under each of the cover's bosses. Nothing stands on the floor: the modules are fixed in the cover."""
+    base_shell(s)
+    base_cavity(s)
+    base_vents(s)
+    base_screws(s)
+
+
+def base_shell(s: Script) -> None:
+    """The solid outside: the plan from the bottom up to the cover's rim, and the lip on it."""
+    bottom = -P.BASE_DROP
     inset = P.WALL + P.CLEAR
-    plan_prism(s, inset, 0.0, "Base", P.BASE_T)
-    s.c("solid.chamfer", body="Base", distance=mm(P.BASE_CHAMFER), edges=[[0.0, -(P.PLAN_B - inset), 0.0]])
-    battery_bay(s)
-    # vents through the plate under the boards. The boards lie on the plate itself: the seats they had (a 2 mm
-    # ring under the edge with a lip round it) were taken out
+    plan_prism(s, 0.0, bottom, "Base", P.BASE_DROP, operation="new", name="Base walls")
+    s.c("solid.chamfer", body="Base", distance=mm(P.BASE_CHAMFER), edges=[[0.0, -P.PLAN_B, bottom]],
+        name="Base bottom chamfer")
+    # the lip starts inside the solid and stops POST_GAP short of the cover's bosses
+    z0, z1 = bottom + 1.0, P.BASE_T - P.POST_GAP
+    plan_prism(s, inset, z0, "BaseLip", z1 - z0, operation="new", name="Lip")
+    s.c("solid.chamfer", body="BaseLip", distance=mm(P.LIP_CHAMFER), edges=[[0.0, -(P.PLAN_B - inset), z1]],
+        name="Lip lead-in")
+    for name, x0, x1 in lip_notches():
+        s.c("solid.box", length=mm(x1 - x0), width=mm(12.0), height=mm(z1 - z0 + 2.0), corner=[x0, 20.0, z0 - 1.0],
+            operation="cut", targets=["BaseLip"], name=f"Lip notch, {name}")
+    s.c("solid.combine", target="Base", tools=["BaseLip"], operation="join", name="Join the lip")
+
+
+def lip_notches() -> list[tuple[str, float, float]]:
+    """Where the lip is left out, along X: behind each board, between the back posts."""
+    back = [x for x, y in P.SCREWS if y > 0]
+    left, right = min(back) + P.POST_D / 2, max(back) - P.POST_D / 2
+    return [(name, max(left, b.cx - b.sx / 2 - P.LIP_NOTCH), min(right, b.cx + b.sx / 2 + P.LIP_NOTCH))
+            for name, b in S.board_boxes().items()]
+
+
+def base_cavity(s: Script) -> None:
+    """The inside, cut as one body. The posts are cut out of that body first, so they stay fused to the floor and
+    the walls, as the cover's bosses do."""
+    z0, z1 = P.BASE_T - P.BASE_DROP, P.BASE_T + 2.0
+    plan_prism(s, P.WALL + P.CLEAR + P.LIP_T, z0, "BaseCavity", z1 - z0, operation="new", name="Cavity")
+    # behind the boards only the wall itself stays, down to the floor
+    for name, x0, x1 in lip_notches():
+        y1 = min(S.wall_y(x0, P.WALL), S.wall_y(x1, P.WALL))
+        s.c("solid.box", length=mm(x1 - x0), width=mm(y1 - 20.0), height=mm(1.0 - z0), corner=[x0, 20.0, z0],
+            operation="join", targets=["BaseCavity"], name=f"Cavity behind the board, {name}")
+    for i, (x, y) in enumerate(P.SCREWS):
+        s.c("solid.cylinder", diameter=mm(P.POST_D), height=mm(z1 - z0 + 2.0), base=[x, y, z0 - 1.0],
+            operation="cut", targets=["BaseCavity"], name=f"Screw post {i + 1}")
+    s.c("solid.combine", target="Base", tools=["BaseCavity"], operation="cut", name="Hollow the base")
+
+
+def base_vents(s: Script) -> None:
+    """Slots through the floor under the boards, and the slanted ones between them."""
     for name, bd in S.board_boxes().items():
-        n = s.sketch(xy_plane(-1.0), "Vent")
+        n = s.sketch(xy_plane(-P.BASE_DROP - 1.0), "Vent")
         count = 4 if name == "tp" else 3
         for k in range(count):
             y = bd.cy + (k - (count - 1) / 2) * 4.5
             s.rect(bd.cx, y, P.VENT[0], P.VENT[1], P.VENT[1] / 2 - 0.05)
         s.done()
-        s.c("solid.extrude", sketch=n, distance=mm(P.BASE_T + 2.0), operation="cut", targets=["Base"])
+        s.c("solid.extrude", sketch=n, distance=mm(P.BASE_T + 2.0), operation="cut", targets=["Base"],
+            name=f"Vents under the board, {name}")
     vents(s, "Base")
-    # nothing may stick out past the plate's outline (the end blocks reach the side walls)
-    plan_prism(s, inset, -1.0, "BaseClip", 30.0)
-    s.c("solid.combine", target="Base", tools=["BaseClip"], operation="intersect")
-    # screws from below with countersunk heads, recesses for the rubber feet
-    for x, y in P.SCREWS:
-        s.c("solid.hole", position=[x, y, 0.0], direction=[0, 0, 1], clearance="M3", head="ISO 10642",
-            head_gap=mm(P.SCREW_HEAD_GAP), targets=["Base"])
+
+
+def base_screws(s: Script) -> None:
+    """Bores from below for the screws' heads, countersunk holes at their ends, recesses for the rubber feet."""
+    bottom = -P.BASE_DROP
+    for i, (x, y) in enumerate(P.SCREWS):
+        s.c("solid.cylinder", diameter=mm(P.SCREW_BORE_D), height=mm(1.0 - P.SCREW_SEAT - bottom),
+            base=[x, y, bottom - 1.0], operation="cut", targets=["Base"], name=f"Screw head bore {i + 1}")
+        s.c("solid.hole", position=[x, y, -P.SCREW_SEAT], direction=[0, 0, 1], clearance="M3", head="ISO 10642",
+            head_gap=mm(P.SCREW_HEAD_GAP), targets=["Base"], name=f"Screw hole {i + 1}")
     # cylinders started just below the bottom: an extrude from a sketch on the bottom face's own plane makes SMLib's
-    # boolean fail on this plate
-    for x, y in P.FEET:
-        s.c("solid.cylinder", diameter=mm(P.FOOT_D), height=mm(P.FOOT_DEPTH + 0.01), base=[x, y, -0.01],
-            operation="cut", targets=["Base"])
-
-
-def battery_bay(s: Script) -> None:
-    """The cell's bay: an end block at each side with a slot for a contact plate and two lips in front of the plate's
-    edges, two saddles under the cell, and a groove in the plate under it (one cylinder cuts the saddles and the
-    groove)."""
-    xf = S.contact_faces()[1]
-    half = S.bay_half()
-    bw = P.END_BLOCK_W / 2
-    slot_w = P.CONTACT[0] + 0.4
-    window = slot_w / 2 - P.CONTACT_LIP_W
-    h = P.CONTACT[1]
-    n = s.sketch(xy_plane(P.BASE_T), "EndBlock")
-    for sign in (-1.0, 1.0):
-        s.rect(sign * (xf - P.CONTACT_LIP + half) / 2, P.CELL_Y, half - xf + P.CONTACT_LIP, 2 * bw)
-    s.done()
-    s.c("solid.extrude", sketch=n, distance=mm(h), operation="join", targets=["Base"])
-    # the slots (open at the top: the plates drop in) and the windows between the lips, through the blocks' height
-    n = s.sketch(xy_plane(P.BASE_T), "ContactSlot")
-    for sign in (-1.0, 1.0):
-        s.rect(sign * (xf + P.CONTACT_SLOT / 2), P.CELL_Y, P.CONTACT_SLOT, slot_w)
-        s.rect(sign * (xf - P.CONTACT_LIP / 2 - 0.5), P.CELL_Y, P.CONTACT_LIP + 1.0, 2 * window)
-    s.done()
-    s.c("solid.extrude", sketch=n, distance=mm(h + 1.0), operation="cut", targets=["Base"])
-    # saddles, then the cell's cylinder (with its play: CELL_D already has it) cuts them and the groove
-    sh = P.SADDLE[1] * P.CELL_D
-    n = s.sketch(xy_plane(P.BASE_T), "Saddle")
-    for sign in (-1.0, 1.0):
-        s.rect(sign * P.SADDLE_X, P.CELL_Y, P.SADDLE[0], P.CELL_D * 0.9)
-    s.done()
-    s.c("solid.extrude", sketch=n, distance=mm(sh), operation="join", targets=["Base"])
-    x0, x1 = S.cell_x()
-    s.c("solid.cylinder", diameter=mm(P.CELL_D), height=mm(x1 - x0), base=[x0, P.CELL_Y, S.cell_axis_z()],
-        axis="X", operation="cut", targets=["Base"])
+    # boolean fail
+    for i, (x, y) in enumerate(P.FEET):
+        s.c("solid.cylinder", diameter=mm(P.FOOT_D), height=mm(P.FOOT_DEPTH + 0.01), base=[x, y, bottom - 0.01],
+            operation="cut", targets=["Base"], name=f"Foot recess {i + 1}")
 
 
 # ---- Knob ----
@@ -423,14 +440,6 @@ def mockups(s: Script) -> list[str]:
         s.done()
         s.c("solid.extrude", sketch=n, distance=mm(2 * b.h[2]), body_name=body, operation="new")
         names.append(body)
-    # the contact plates in their slots
-    xf = S.contact_faces()[1]
-    w, ph, t = P.CONTACT
-    for sign, nm in ((-1.0, "M_contact_neg"), (1.0, "M_contact_pos")):
-        s.c("solid.box", length=mm(t), width=mm(w), height=mm(ph),
-            corner=[sign * (xf + P.CONTACT_SLOT / 2) - t / 2, P.CELL_Y - w / 2, P.BASE_T], body_name=nm,
-            operation="new")
-        names.append(nm)
     ax, ay, az = S.encoder_top()
     s.c("solid.cylinder", diameter=mm(7.0), height=mm(7.0), base=[ax, ay, az], body_name="M_bushing",
         operation="new")
@@ -452,8 +461,7 @@ def inserts() -> list[str]:
 
 
 def mock_names() -> list[str]:
-    return [f"M_{p.name}" for p in S.parts()] + ["M_contact_neg", "M_contact_pos", "M_bushing", "M_shaft",
-                                                  "M_nut"] + inserts()
+    return [f"M_{p.name}" for p in S.parts()] + ["M_bushing", "M_shaft", "M_nut"] + inserts()
 
 
 # ---- Running ----
@@ -527,9 +535,10 @@ def main() -> None:
     s.c("body.print_face", body="Knob", point=[P.KNOB_X + (P.NUT_RECESS_D / 2 + P.KNOB_D / 2) / 2, P.KNOB_Y,
                                                knob_bottom()])
     s.c("body.print_face", body="Cover", point=[0.0, 0.0, P.TOP_Z])
-    s.c("body.print_face", body="Base", point=[0.0, 0.0, 0.0])
+    s.c("body.print_face", body="Base", point=[0.0, -10.0, -P.BASE_DROP])
     for b in parts:
-        s.c("file.export_stl", path=str(OUT / f"{b.lower()}.stl"), bodies=[b], quality="fine",
+        stl = "base_v2" if b == "Base" else b.lower()
+        s.c("file.export_stl", path=str(OUT / f"{stl}.stl"), bodies=[b], quality="fine",
             lay_on_print_faces=True)
     s.c("file.export_3mf", path=str(OUT / "enclosure.3mf"), bodies=parts, quality="fine", lay_on_print_faces=True)
     script = OUT / "script.json"

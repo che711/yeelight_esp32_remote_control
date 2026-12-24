@@ -276,7 +276,7 @@ Each encoder pin wakes the board when it leaves the level it had when the board 
 
 ## Enclosure (3D print)
 
-The `enclosure/` folder has a printable case for the board with the panel and the battery: a low cover with a flat top, a base plate that carries the boards and a bare 18650 cell, and the knob. The files to print are in `enclosure/out/`. The case is about 83 × 56 × 24 mm; the knob stands 20 mm above the top.
+The `enclosure/` folder has a printable case for the board with the panel and the battery: a cover with a flat top that holds all the modules and a bare 18650 cell, a base that continues the cover's walls down, and the knob. The files to print are in `enclosure/out/`. The case is about 83 × 56 × 30 mm (the cover 24 mm, the base 6 mm); the knob stands 20 mm above the top.
 
 ![The enclosure](enclosure/out/view_front.png)
 
@@ -284,29 +284,31 @@ Inside, the cell lies along the front. The two boards stand behind it with their
 
 ![Inside](enclosure/out/view_inside.png)
 
-The parts take about 53 g of PLA: the cover 28 g, the base 11 g, the knob 13 g.
+The parts take about 58 g of PLA: the cover 28 g, the base 17 g, the knob 13 g.
 
 ![Section through the knob](enclosure/out/view_section.png)
 
 ### Enclosure parts
 
 - The printed cover, base and knob (PLA or PETG).
-- A pair of 18650 contact plates: a flat one for `+` and one with a spring for `-`, about 12 × 12 mm with a solder tab (sold as "18650 battery spring contact plate"). A cell with welded solder tabs works too: it lies in the same bay without the plates.
+- An 18650 cell with welded solder tabs.
 - 4 brass heat-set inserts, M3 × 5.7 mm with a 4.6 mm knurl. This is the common size (Ruthex, CNC Kitchen and the like). Other inserts need a different hole: set `INSERT_HOLE_D` and `INSERT_DEPTH` in `params.py` to the maker's numbers and rebuild.
 - 4 countersunk M3×8 or M3×10 screws (ISO 10642 / DIN 7991).
 - The nut and washer that come with the encoder.
 - 4 rubber bumpers, 8 mm across.
-- Hot glue for the switch.
+- Hot glue for the switch and the boards, double-sided foam tape for the cell.
 
 ### Printing
 
 | Part | Lies on | Supports |
 | --- | --- | --- |
 | `cover.stl` | its flat top | none: the walls, the bosses, the ribs and the screen's guide pins all grow straight up from the top. The top's edge is a 45° chamfer and the switch's rails end in a 45° slope, so nothing overhangs; the vent slots run at 45° too, and the USB openings' upper edges are short bridges. |
-| `base.stl` | its flat bottom | none |
+| `base_v2.stl` | its flat bottom | none |
 | `knob.stl` | its open bottom | none; the top of the nut recess is a short bridge |
 
-The STL files are already laid on these faces, and `enclosure.3mf` has all three parts laid out. Use 0.2 mm layers and at least 3 perimeters. The 2 mm walls of the cover then print solid.
+`base.stl` is the first version of the base: a flat plate inside the cover's rim, with a bay for the cell between two contact plates. It fits the same cover and screws but leaves 6 mm less height for the wiring. The rest of this section is about `base_v2.stl`.
+
+The STL files are already laid on these faces, and `enclosure.3mf` has the cover, `base_v2` and the knob. Use 0.2 mm layers and at least 3 perimeters. The 2 mm walls of the cover then print solid.
 
 ### Assembly
 
@@ -315,8 +317,8 @@ The STL files are already laid on these faces, and `enclosure.3mf` has all three
 3. Encoder: push it from inside through the hole in the top, its pin header towards the screen, and fix it with its washer and nut on the top. Press the knob onto the shaft: the nut hides in the recess under it. The hole is round, 6.0 mm, for a plain round shaft, and only the tight fit holds the knob. If it is too tight or too loose, change `SHAFT_FIT` in `params.py` and rebuild.
 4. Screen: from inside, put the OLED's 4 mounting holes onto the 4 guide pins round the window, glass first and the pin header towards the back wall: the glass drops into its recess behind the window. About 2 mm of each pin sticks out of the board: melt the tips flat with a soldering iron (or put a drop of glue on them) to hold the board. The picture is the right way up with the default `OLED_FLIP 0`.
 5. Switch: put it between the two rails at the right wall with the lever through the slot, and fix it with a drop of hot glue.
-6. Base: solder the wires to the contact plates' tabs and drop the plates into the slots of the end blocks, the flat `+` plate on the right, the spring `-` plate on the left, contacts facing in. Push the cell in against the spring and lay it into the saddles; two pads under the cover's top keep it from lifting once the case is closed. Lay the ESP32-C6-Zero on the plate on the left and the TP4056 on the right, over their vent slots, USB sockets towards the back wall. The plate has no seats for the boards: fix them, for example with double-sided tape, so that plugging in a cable does not push them back. Check that the sockets line up with the openings before you fix them.
-7. Close the case: drive the 4 screws from below through the base into the inserts, and stick the bumpers into the round recesses.
+6. Boards and cell: fix them in the cover, the boards for example with hot glue, the cell with double-sided foam tape (hot glue would heat it). The cell lies along the front under the two pads of the top. The ESP32-C6-Zero goes on the left and the TP4056 on the right, USB sockets towards the back wall. Check that the sockets line up with the openings before you fix them, and fix them firmly: plugging in a cable pushes them. The base has 6 mm of free height for the wires under the boards; nothing in it holds the modules.
+7. Close the case: put the base on the cover's rim. Its lip goes inside the rim and its 4 posts meet the bosses, so keep the wires away from them. Drive the 4 screws from below into the inserts (the heads sit about 5 mm deep, at the ends of the bores) and stick the bumpers into the round recesses. If the wiring needs more height, increase `BASE_DROP` in `params.py` and rebuild: only the base changes.
 
 ### Rebuilding the model
 
