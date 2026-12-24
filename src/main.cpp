@@ -5,6 +5,7 @@
 #include <Update.h>
 #include <ArduinoOTA.h>
 #include <esp_ota_ops.h>
+#include <esp_wifi.h>
 #include <esp_system.h>
 #include <driver/usb_serial_jtag.h>
 #include <map>
@@ -13,11 +14,12 @@
 #include "icons.h"
 #include "panel.h"
 #include "battery.h"
+#include "power.h"
 
 // Firmware version, shown on the page next to the title. Change it with every release
 // (or pass -DFW_VERSION=\"x.y.z\" in build_flags).
 #ifndef FW_VERSION
-#define FW_VERSION "1.7.5"
+#define FW_VERSION "1.9.1"
 #endif
 
 // The password for /api/*: set it in config.h or build_flags; empty - no password
@@ -54,6 +56,8 @@ uint32_t lastWifiTry = 0;
 uint32_t wifiUpMs = 0;      // board time when the board first got its IP; 0 - not yet
 uint32_t wifiDrops = 0;     // disconnects (and failed connection attempts) since the start
 int wifiReason = 0;         // the reason of the last of them (see onWifiEvent), 0 - none
+bool wifiAsleep = false;    // the board turned Wi-Fi off for light sleep: that disconnect is not a drop
+uint32_t lightSleeps = 0;   // light sleeps since the start
 
 // Which effect was started on the backlight and with what settings. The lamp only reports
 // "an effect is running or not", but after a page reload the page has to show which one,
@@ -319,10 +323,20 @@ void api(const char *path, HTTPMethod method, void (*handler)()) {
 const uint32_t STATE_CACHE_MS = 30000;
 const uint32_t SILENT_PAUSE_MS = 10000;
 
+// While the main light is not dimmed, remember its brightness: "main=restore" and the panel's "all on" return to it.
+// The lamp reports the last brightness also while the light is off, so this works right after a start too.
+void rememberBright() {
+  int br = props[1].toInt();
+  if (br > 1) mainSaved = br;
+}
+
 // Makes sure props hold the lamp's state: asks the lamp unless the kept state is fresh (see above).
 // Returns nullptr if props are good, otherwise why not: "no reply" or "refused". Also used by the panel.
 const char *refreshProps(bool fresh) {
-  if (!fresh && propsAt && lamp.connected() && millis() - propsAt < STATE_CACHE_MS) return nullptr;
+  if (!fresh && propsAt && lamp.connected() && millis() - propsAt < STATE_CACHE_MS) {
+    rememberBright();  // a notification may have changed it since the last get_prop
+    return nullptr;
+  }
   if (!fresh && lampSilentAt && millis() - lampSilentAt < SILENT_PAUSE_MS) return "no reply";
   String list;
   for (int i = 0; i < PROP_N; i++) list += String(i ? ",\"" : "[\"") + PROP_NAMES[i] + "\"";
@@ -335,6 +349,7 @@ const char *refreshProps(bool fresh) {
   }
   for (int i = 0; i < PROP_N; i++) props[i] = i < n ? v[i] : String("");
   propsAt = millis() | 1;
+  rememberBright();
   return nullptr;
 }
 
@@ -355,8 +370,6 @@ void handleState() {
   // On this lamp "power" means "on" if at least one of the two lights (main or backlight) is on.
   // The state of the main light alone is reported by "main_power"; if the lamp did not return it, use "power".
   String mainPower = v[9].length() > 0 ? v[9] : v[0];
-  int mainBr = v[1].toInt();
-  if (mainBr > 1) mainSaved = mainBr;  // while the light is not dimmed, remember its brightness
   j += ",\"power\":\"" + mainPower + "\"";
   j += ",\"bright\":" + String(v[1].toInt());
   j += ",\"ct\":" + String(v[2].toInt());
@@ -448,6 +461,7 @@ void handleSystem() {
   j += ",\"mac\":\"" + WiFi.macAddress() + "\"";
   j += ",\"wifi_up_ms\":" + String(wifiUpMs);  // board time when Wi-Fi came up after the start
   j += ",\"wifi_drops\":" + String(wifiDrops) + ",\"wifi_reason\":" + String(wifiReason);
+  j += ",\"light_sleeps\":" + String(lightSleeps);
 #if BATT_ENABLED
   // The battery fields are there only when the board measures a battery (BATT_ENABLED in battery.h)
   BatteryView bv;
@@ -535,7 +549,10 @@ void handleUpdateDone() {
 void setupArduinoOta() {
   ArduinoOTA.setHostname(WIFI_HOSTNAME);
   if (API_TOKEN[0]) ArduinoOTA.setPassword(API_TOKEN);
-  ArduinoOTA.onStart([] { Serial.println("ota: start"); });
+  ArduinoOTA.onStart([] {
+    powerActivity();
+    Serial.println("ota: start");
+  });
   ArduinoOTA.onEnd([] {  // PlatformIO has its "OK" already; ArduinoOTA restarts the board right after this
     Serial.println("ota: done, rebooting");
     leaveWifi();
@@ -958,6 +975,7 @@ void handleScene() {
 // 201 - network not found, 205 - connection failure
 void onWifiEvent(arduino_event_id_t event, arduino_event_info_t info) {
   if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    if (wifiAsleep) return;
     wifiDrops++;
     wifiReason = info.wifi_sta_disconnected.reason;
     Serial.printf("\ndisconnect reason: %d\n", wifiReason);
@@ -971,6 +989,7 @@ void connectWifi() {
   WiFi.mode(WIFI_STA);
   // No modem sleep: with it the radio dozes between the router's beacons, requests wait up to 300 ms and some
   // are lost - the page "does not answer" now and then. Costs current: about 2x shorter on a battery.
+  // The battery is saved by light and deep sleep without use instead (power.h).
   WiFi.setSleep(false);
   WiFi.setHostname(WIFI_HOSTNAME);  // this is how the board appears in the router's list
   WiFi.setTxPower(WIFI_POWER_8_5dBm);  // on this board the radio does not work at full power
@@ -998,6 +1017,50 @@ void connectWifi() {
   }
 }
 
+// ---------- Sleep without use (power.h) ----------
+
+// Light sleep: the screen and Wi-Fi off until the encoder moves. Back with the same memory: the scenes, the effect
+// started from the board, the counters. If no one moves the encoder for DEEP_SLEEP_MIN, deep sleep follows.
+void sleepLight() {
+  Serial.printf("no use for %u s: light sleep until the encoder moves\n", (unsigned)(powerIdleMs() / 1000));
+  Serial.flush();
+  int32_t channel = WiFi.channel();
+  uint8_t bssid[6] = {0};
+  bool known = WiFi.status() == WL_CONNECTED && WiFi.BSSID();
+  if (known) memcpy(bssid, WiFi.BSSID(), 6);
+  panelSleep();
+  lampClose();  // the connection would be dead after the sleep anyway
+  // The radio is stopped, but the board's network interface stays: the web server, OTA and mDNS live on as
+  // after a usual Wi-Fi drop. (WiFi.disconnect(true) would delete the interface, and mDNS may still use it.)
+  wifiAsleep = true;
+  WiFi.disconnect();  // the router gets a "goodbye", see leaveWifi()
+  delay(200);
+  esp_wifi_stop();
+  lightSleeps++;
+  if (!powerLightSleep()) {  // nobody came: deep sleep
+    Serial.printf("no use for %d min: deep sleep until the encoder moves\n", DEEP_SLEEP_MIN);
+    Serial.flush();
+    powerDeepSleep(true, 0);
+  }
+  panelWake();
+  wifiAsleep = false;
+  esp_wifi_start();
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);  // the radio starts at full power again
+  WiFi.begin(WIFI_SSID, WIFI_PASS, known ? channel : 0, known ? bssid : nullptr);
+  // If the router moved to another channel, loop() tries again in the usual way in 6 s
+  lastWifiTry = millis() - 14000;
+  Serial.println("woken by the encoder, Wi-Fi is coming back");
+}
+
+void sleepDeep() {
+  Serial.printf("no use for %d min: deep sleep until the encoder moves\n", DEEP_SLEEP_MIN);
+  Serial.flush();
+  panelSleep();
+  lampClose();
+  leaveWifi();
+  powerDeepSleep(true, 0);
+}
+
 // ---------- setup / loop ----------
 
 // The cell is empty: the board sleeps so it does not run the cell down (battery.h)
@@ -1014,6 +1077,7 @@ void sleepForBattery() {
 void setup() {
   // First of all: a check wake-up from deep sleep with a cell that is still empty goes back to sleep at once,
   // without Wi-Fi and the screen
+  powerBegin();
   batteryBegin();
   if (batteryWokeStillLow()) batterySleep();
 
@@ -1041,6 +1105,11 @@ void setup() {
   }
 
   server.collectHeaders(COLLECT_HEADERS, 3);
+  // Any request to the board keeps it awake: an open page asks every 15 s
+  server.addMiddleware([](WebServer &, Middleware::Callback next) {
+    powerActivity();
+    return next();
+  });
   server.enableDelay(false);  // the pause is in loop(), outside the load measurement
   server.on("/", HTTP_GET, handleRoot);
   server.on("/manifest.webmanifest", HTTP_GET, handleManifest);
@@ -1068,6 +1137,11 @@ void loop() {
   panelLoop();
   batteryLoop();
   if (batteryEmpty()) sleepForBattery();
+  if (!panelBusy() && !Update.isRunning()) {
+    PowerStep step = powerDue();
+    if (step == POWER_LIGHT) sleepLight();
+    else if (step == POWER_DEEP) sleepDeep();
+  }
   busyUs += micros() - t0;
   delay(1);  // give the time to Wi-Fi; not counted as load
   if (millis() - busyWindowStart >= 10000) {

@@ -4,7 +4,8 @@
 //   long press  - backlight on / off
 // The screen shows the board's address and the state of both lights and turns itself off after
 // SCREEN_SLEEP_S seconds (an OLED that shows the same picture for days burns in). While the screen is off
-// the first turn or press only wakes it up: the board first learns the lamp's state, then acts.
+// the first turn or press wakes it up: the board first learns the lamp's state, then acts.
+// The encoder also wakes the board from light and deep sleep (power.h).
 #pragma once
 #include <Arduino.h>
 #include <map>
@@ -52,6 +53,10 @@ void panelBegin();             // from setup(), before Wi-Fi: the screen shows t
 void panelLoop();              // from loop()
 bool panelScreenFound();       // the screen answered on I2C at start
 void panelGoodbye(const char *line1, const char *line2);  // shows a message for 3 s, then turns the screen off
+bool panelBusy();              // a press or a brightness is not finished yet: the board must not sleep
+void panelSleep();             // before light or deep sleep: the screen off, the encoder's interrupts off
+void panelWake();              // after light sleep: the encoder and the screen work again; what woke the board
+                               // (a turn or a press) is carried out once Wi-Fi is back
 
 // ---- What the panel takes from main.cpp ----
 

@@ -167,7 +167,7 @@ def cover(s: Script, ribs: list[Json] | None) -> None:
     s.c("solid.chamfer", body="Cover", distance=mm(P.INSERT_CHAMFER),
         edges=[[x + P.INSERT_HOLE_D / 2, y, P.BASE_T] for x, y in P.SCREWS])
 
-    # openings: the bushing, the screen, the USB socket and the DC jack in the back wall, the switch
+    # openings: the bushing, the screen, the USB sockets in the back wall, the switch
     s.c("solid.hole", position=[P.KNOB_X, P.KNOB_Y, P.TOP_Z], direction=[0.0, 0.0, -1.0],
         diameter=mm(P.BUSHING_HOLE_D), depth=mm(P.WALL + 1.0), targets=["Cover"])
     screen(s, "Cover")
@@ -182,15 +182,33 @@ def cover(s: Script, ribs: list[Json] | None) -> None:
         s.rect(c[0], c[2], rw, rh, 2.0)
         s.done()
         s.c("solid.extrude", sketch=n, distance=mm(1.0 + rd), operation="cut", targets=["Cover"])
-    yi = S.dc_jack_inner_y()
-    s.c("solid.cylinder", diameter=mm(P.DC_HOLE_D), height=mm(P.WALL + 2.5), base=[P.DC_X, yi - 1.0, P.DC_Z],
-        axis="Y", operation="cut", targets=["Cover"])
     sx, sy, sz = S.switch_centre()
     n = s.sketch(yz_plane(S.wall_x(sy, P.WALL / 2)), "SwitchSlot")
     s.rect(sy, sz, P.SWITCH_SLOT[0], P.SWITCH_SLOT[1], 0.8)
     s.done()
     s.c("solid.extrude", sketch=n, distance=mm(6), direction="symmetric", operation="cut", targets=["Cover"])
     switch_rails(s)
+    vents(s, "Cover")
+
+
+def vents(s: Script, body: str) -> None:
+    """The 45° slots of the cover's walls or of the base plate. A cut through a wall reaches 1.5 mm past its faces, so
+    it leaves the ribs and the bosses inside alone."""
+    width, step = P.VENT_SLOT
+    planes = {"back": xz_plane(S.wall_y(0.0, P.WALL / 2)), "left": yz_plane(-S.wall_x(0.0, P.WALL / 2)),
+              "right": yz_plane(S.wall_x(0.0, P.WALL / 2)),
+              # sketch x along world Y, sketch y along world X
+              "base": plane((0.0, 0.0, P.BASE_T / 2), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0))}
+    for name, wall, a0, z0, drop, run, count in P.VENT_GROUPS:
+        if (wall == "base") != (body == "Base"):
+            continue
+        n = s.sketch(planes[wall], "VentSlots")
+        for k in range(count):
+            a = a0 + k * step
+            s.c("sketch.slot.center_to_center", p0=[a, z0], p1=[a + run * drop, z0 - drop], width=mm(width))
+        s.done()
+        s.c("solid.extrude", sketch=n, distance=mm((P.BASE_T if wall == "base" else P.WALL) + 3.0),
+            direction="symmetric", operation="cut", targets=[body], name=f"Vent slots, {name}")
 
 
 def switch_rails(s: Script) -> None:
@@ -293,6 +311,7 @@ def base(s: Script) -> None:
             s.rect(bd.cx, y, P.VENT[0], P.VENT[1], P.VENT[1] / 2 - 0.05)
         s.done()
         s.c("solid.extrude", sketch=n, distance=mm(P.BASE_T + 2.0), operation="cut", targets=["Base"])
+    vents(s, "Base")
     # nothing may stick out past the plate's outline (the end blocks reach the side walls)
     plan_prism(s, inset, -1.0, "BaseClip", 30.0)
     s.c("solid.combine", target="Base", tools=["BaseClip"], operation="intersect")
@@ -420,14 +439,6 @@ def mockups(s: Script) -> list[str]:
     s.c("solid.cylinder", diameter=mm(11.0), height=mm(2.0), base=[ax, ay, P.TOP_Z], body_name="M_nut",
         operation="new")
     names += ["M_bushing", "M_shaft", "M_nut"]
-    # the DC jack inside the back wall: its nut against the wall, its body behind it (0.15 mm off the wall: the inner
-    # face is a fit spline)
-    yi = S.dc_jack_inner_y() - 0.15
-    s.c("solid.cylinder", diameter=mm(P.DC_NUT_D), height=mm(P.DC_NUT_T), base=[P.DC_X, yi - P.DC_NUT_T, P.DC_Z],
-        axis="Y", body_name="M_dc_nut", operation="new")
-    s.c("solid.cylinder", diameter=mm(P.DC_BODY_D), height=mm(P.DC_BODY_LEN - P.DC_NUT_T),
-        base=[P.DC_X, yi - P.DC_BODY_LEN, P.DC_Z], axis="Y", body_name="M_dc_body", operation="new")
-    names += ["M_dc_nut", "M_dc_body"]
     # the heat-set inserts, set 0.1 mm below the bosses' bottoms (their knurl is in the cover by design)
     for i, (x, y) in enumerate(P.SCREWS):
         s.c("solid.cylinder", diameter=mm(P.INSERT[0]), height=mm(P.INSERT[1]), base=[x, y, P.BASE_T + 0.1],
@@ -442,7 +453,7 @@ def inserts() -> list[str]:
 
 def mock_names() -> list[str]:
     return [f"M_{p.name}" for p in S.parts()] + ["M_contact_neg", "M_contact_pos", "M_bushing", "M_shaft",
-                                                  "M_nut", "M_dc_nut", "M_dc_body"] + inserts()
+                                                  "M_nut"] + inserts()
 
 
 # ---- Running ----
@@ -506,8 +517,7 @@ def main() -> None:
     s.c("inspect.interference", bodies=parts + mocks,
         exclude_pairs=[["M_shaft", "Knob"], ["M_bushing", "M_nut"], ["M_bushing", "M_encoder"],
                        ["M_shaft", "M_bushing"], ["M_encoder", "M_encoder_pcb"], ["M_oled_glass", "M_oled_pcb"],
-                       ["M_esp", "M_esp_usb"], ["M_tp", "M_tp_usb"], ["M_bushing", "Cover"],
-                       ["M_dc_nut", "M_dc_body"]]
+                       ["M_esp", "M_esp_usb"], ["M_tp", "M_tp_usb"], ["M_bushing", "Cover"]]
         + [[m, "Cover"] for m in inserts()])
     design = OUT / "enclosure.sc"
     s.c("file.export_step", path=str(OUT / "enclosure.step"), bodies=parts)

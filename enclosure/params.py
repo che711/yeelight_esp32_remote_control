@@ -4,9 +4,9 @@ Coordinates: X to the right, Y to the back (the user sits at -Y), Z up. Z = 0 is
 and of the cover's rim; the rubber feet stand below it.
 
 The layout: a low case with a flat top. The 18650 cell lies along X at the front, the two boards stand behind
-it, left of the middle, with their USB-C sockets towards the back wall; only the ESP32's has an opening. Right of
-them the DC jack for charging goes through the back wall (the cables leave away from the user). Over the boards,
-in one row along X, are the screen (left, over the ESP32) and the knob (right, its encoder over the DC jack).
+it with their USB-C sockets in the back wall (the cables leave away from the user): the ESP32 on the left, for
+flashing, the TP4056 on the right, for charging. Over the boards, in one row along X, are the screen (left, over the
+ESP32) and the knob (right, its encoder over the TP4056).
 
 The module sizes are typical ones. Measure your modules with calipers and change the numbers here before
 printing: boards of the same name differ by a millimetre or two from seller to seller.
@@ -84,19 +84,18 @@ PIN_TIP = 0.4          # chamfer of the pins' tips
 OLED_STACK = 4.5       # depth under the top's inner face: glass, board, parts on its back
 OLED_HEADER = (6.0, 9.0)  # the pin header's strip along the board's back edge and how deep its wires go
 
-# ---- Boards on the base plate: they lie flat, lengthwise along Y, their USB-C sockets towards the back wall ----
+# ---- Boards on the base plate: they lie flat, lengthwise along Y, their USB-C sockets in the back wall ----
 ESP_PCB = Box(25.5, 18.0, 1.0)        # Waveshare ESP32-C6-Zero: length (socket end), width, thickness
 TP_PCB = Box(28.0, 17.6, 1.6)         # TP4056 with protection, USB-C version
-# The boards' centres along X. Both sit left of the middle so the DC jack (below) has the back wall at DC_X to itself:
-# the ESP32 as far left as the back-left screw boss lets it (1 mm off it), the TP4056 0.8 mm right of the ESP32 and
-# about 2 mm left of the jack's nut. Before, the TP4056 sat at +16 under the encoder, where the jack is now.
+# The boards' centres along X: the ESP32 as far left as the back-left screw boss lets it (1 mm off it), the TP4056
+# under the encoder. The floor between them is free for the vent slots and the wires.
 ESP_X = -20.0
-TP_X = -1.4
+TP_X = 16.0
 USB_OVERHANG = 0.9     # the socket sticks out past the board's edge
 USB_H = 3.2            # socket height above the board
 BOARD_LIFT = 0.0       # the boards lie on the base plate: the seats (a 2 mm ring with a lip) are gone
 BOARD_PARTS_H = 4.0    # parts and wires above the board
-USB_OPEN = ("esp",)    # the boards whose USB-C socket gets an opening: the TP4056 charges from the DC jack now
+USB_OPEN = ("esp", "tp")   # the boards whose USB-C socket gets an opening: flashing and charging
 # The opening fits the socket (8.94 x 3.26) with 0.3 mm round it. The socket's mouth is 0.3 mm behind a 2 mm wall,
 # so a plug's overmould would stop 2.3 mm short of the 6.6 mm it needs; a recess from outside lets it in to 0.9 mm
 # of the mouth. The old opening was one 13 x 7.5 hole for the overmould: it fitted every plug but looked too big.
@@ -104,18 +103,20 @@ USB_CUT_W = 9.6
 USB_CUT_H = 4.0
 USB_RECESS = (12.5, 7.0, 1.4)   # for the plug's overmould (about 12 x 6.5): width, height, depth from outside
 VENT = (11.0, 1.6)     # slots in the base under the boards (the TP4056 warms up while charging): along X, along Y
-
-# ---- DC jack 5.5 x 2.1 (charging) in the back wall, where the TP4056's USB-C was ----
-DC_HOLE_D = 10.0       # panel hole for the jack's thread
-DC_X = 16.0
-# Height of the axis: the nut (DC_NUT_D) must clear the base plate (top at BASE_T) and the jack's body (DC_BODY_D)
-# must pass under the cover's encoder_back rib (its lower edge 14.8-16.9 mm over x 11-21) and, if longer than
-# 11 mm, under the encoder's board (13.8): 9.3 leaves 0.4 mm over the plate and 0.5 mm under the rib.
-DC_Z = 9.3
-DC_NUT_D = 13.0        # nut across its corners (assumed: measure the jack and change these three)
-DC_NUT_T = 2.5
-DC_BODY_D = 10.0       # the body behind the nut, from the wall's inner face
-DC_BODY_LEN = 11.0
+# 45° slots through the cover's walls and the base plate, so the air goes through the case. None in front (the cell is
+# right behind the wall) or in the top (dust and drops). They print without support.
+# Each group: its name, the wall, where the first slot's centre line starts (X or Y along the wall and Z; on the base Y
+# and X), how far it drops from there, which way it runs meanwhile (+1 towards +X or +Y; all look like "/" from outside
+# the walls) and how many slots.
+VENT_SLOT = (1.6, 4.5)     # a slot's width and the step between the slots along the wall
+VENT_GROUPS: tuple[tuple[str, str, float, float, float, int, int], ...] = (
+    ("back wall", "back", -17.5, 15.5, 9.0, 1, 4),         # between the sockets: 1.5 mm off a recess, 0.8 off a rib
+    ("left wall", "left", 1.9, 14.0, 6.0, 1, 3),           # between the screw bosses
+    ("over the ESP32's USB", "back", -26.5, 15.5, 4.7, 1, 2),
+    ("over the charging USB", "back", 8.4, 15.5, 4.1, 1, 5),   # 1.5 mm over its recess, up to the right screw boss
+    ("right wall", "right", 7.35, 18.9, 4.7, -1, 3),       # over the switch and its rails
+    ("base", "base", 0.0, 2.6, 9.0, 1, 4),                 # between the boards, where nothing covers them
+)
 
 # ---- Battery: a bare 18650 cell between two contact plates, lying along X at the front ----
 # The base plate carries it: an end block at each side with a slot for a contact plate (the flat one for +, the

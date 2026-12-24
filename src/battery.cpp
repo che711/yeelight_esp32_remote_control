@@ -5,9 +5,8 @@
 
 #include <esp_sleep.h>
 #include <esp_system.h>
-#include <driver/rtc_io.h>
 #include <driver/usb_serial_jtag.h>
-#include "panel.h"  // ENC_PIN_SW: the encoder button wakes the board
+#include "power.h"  // deep sleep, woken by the encoder button
 
 namespace {
 
@@ -35,11 +34,6 @@ bool emptyAtStart = false;  // the board started with an empty cell: it sleeps r
 
 // The board's USB is connected to a computer (a charger without data is not seen): then it does not sleep
 bool onUsb() { return usb_serial_jtag_is_connected(); }
-
-// The encoder button can wake the board: it must be an LP pin (GPIO0-GPIO7 on the ESP32-C6)
-bool buttonWakes() {
-  return PANEL_ENABLED && rtc_gpio_is_valid_gpio((gpio_num_t)ENC_PIN_SW);
-}
 
 int levelOf(int mv) {
   const int n = sizeof(CURVE) / sizeof(CURVE[0]);
@@ -75,10 +69,6 @@ void settleUsb() {
 }  // namespace
 
 void batteryBegin() {
-  // After deep sleep the button pin is still in the low-power IO mode, where the encoder cannot read it
-  if (buttonWakes() && esp_reset_reason() == ESP_RST_DEEPSLEEP) {
-    rtc_gpio_deinit((gpio_num_t)ENC_PIN_SW);
-  }
   analogSetPinAttenuation(BATT_PIN, ADC_11db);  // up to ~3.1 V on the pin: 4.2 V / 2 fits
 #if BATT_CHRG_PIN >= 0
   pinMode(BATT_CHRG_PIN, INPUT_PULLUP);  // CHRG is an open drain: it pulls the line low while charging
@@ -111,17 +101,10 @@ bool batteryEmpty() {
   return emptyAtStart || (lowSince && millis() - lowSince >= EMPTY_HOLD_MS);
 }
 
-void batterySleep() {
-  esp_sleep_enable_timer_wakeup(BATT_CHECK_MIN * 60ULL * 1000000ULL);
-  if (buttonWakes()) {
-    // The button pulls the pin to GND; the pull-up must stay on in deep sleep (many encoder modules have none for SW)
-    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
-    rtc_gpio_pullup_en((gpio_num_t)ENC_PIN_SW);
-    rtc_gpio_pulldown_dis((gpio_num_t)ENC_PIN_SW);
-    esp_sleep_enable_ext1_wakeup_io(1ULL << ENC_PIN_SW, ESP_EXT1_WAKEUP_ANY_LOW);
-  }
-  esp_deep_sleep_start();
-}
+// Only the button wakes it, not a turn: a knob bumped in a bag would start the board on an empty cell again and again
+void batterySleep() { powerDeepSleep(false, BATT_CHECK_MIN); }
+
+bool batteryPowered() { return keptMv > 0 && !charging && !onUsb(); }
 
 void batteryLoop() {
   static uint32_t at = 0;
@@ -145,5 +128,6 @@ void batteryView(BatteryView &b) { b = BatteryView{false, 0, 0, false}; }
 bool batteryWokeStillLow() { return false; }
 bool batteryEmpty() { return false; }
 void batterySleep() {}
+bool batteryPowered() { return false; }
 
 #endif

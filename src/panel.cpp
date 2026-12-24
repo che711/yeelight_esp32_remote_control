@@ -7,6 +7,7 @@
 #include <Wire.h>
 #include <U8g2lib.h>
 #include "battery.h"
+#include "power.h"
 
 #if OLED_SH1106
 U8G2_SH1106_128X64_NONAME_F_HW_I2C oled(OLED_FLIP ? U8G2_R2 : U8G2_R0);
@@ -30,12 +31,30 @@ const uint32_t FRAME_MS = 100;
 const uint32_t SETTLE_MS = 1500;
 const uint32_t READ_EVERY_MS = 2000;
 const uint32_t READ_RETRY_MS = 30000;
+// After light sleep a turn or a press waits for Wi-Fi this long, then it is carried out (or says "no Wi-Fi")
+const uint32_t WAKE_WIFI_WAIT_MS = 10000;
 
 bool screenFound = false;
 bool screenOn = true;
 uint32_t inputAt = 0;  // the last turn or press
+uint32_t wokeAt = 0;   // when the board woke from light sleep; 0 - Wi-Fi is back since then (or there was no sleep)
 
 bool panelScreenFound() { return screenFound; }
+
+// A turn or a press: the screen goes on, the board stays awake
+void noteInput() {
+  inputAt = millis();
+  powerActivity();
+  if (!screenOn && screenFound) oled.setPowerSave(0);
+  screenOn = true;
+}
+
+// The board woke from light sleep and Wi-Fi is not back yet: turns and presses wait, they would only say "no Wi-Fi"
+bool waitingWifi() {
+  if (!wokeAt) return false;
+  if (WiFi.status() == WL_CONNECTED || millis() - wokeAt >= WAKE_WIFI_WAIT_MS) wokeAt = 0;
+  return wokeAt != 0;
+}
 
 // ---------- Encoder ----------
 
@@ -66,6 +85,13 @@ int32_t takeClicks() {
   encClicks = 0;
   interrupts();
   return ENC_REVERSE ? -c : c;
+}
+
+void attachEncoder() {
+  encAB = (digitalRead(ENC_PIN_A) << 1) | digitalRead(ENC_PIN_B);
+  encSub = 0;
+  attachInterrupt(digitalPinToInterrupt(ENC_PIN_A), encIsr, CHANGE);
+  attachInterrupt(digitalPinToInterrupt(ENC_PIN_B), encIsr, CHANGE);
 }
 
 // Brightness steps: 0 (off), 1, 5, 10, 15 ... 100
@@ -120,12 +146,14 @@ void sendLevel(int level) {
 }
 
 void handleKnob() {
+  if (waitingWifi()) {  // the clicks stay counted and are taken once Wi-Fi is back
+    if (encClicks) noteInput();
+    return;
+  }
   int32_t clicks = takeClicks();
   uint32_t now = millis();
   if (clicks) {
-    inputAt = now;
-    if (!screenOn && screenFound) oled.setPowerSave(0);
-    screenOn = true;
+    noteInput();
     if (knobLevel < 0) {
       LampView v;
       if (!lampReady(v)) return;
@@ -197,24 +225,41 @@ void pressLong() {
   toast(v.bgOn ? "backlight off" : "backlight on");
 }
 
+// A press made while Wi-Fi is coming back after light sleep waits for it: 1 - short, 2 - long
+int8_t pendingPress = 0;
+bool wakePress = false;  // the button was down at the moment the board woke from light sleep
+bool buttonDown = false;
+
+void press(int8_t kind) {
+  if (waitingWifi()) { pendingPress = kind; return; }
+  pendingPress = 0;
+  if (kind == 1) pressShort();
+  else pressLong();
+}
+
 void handleButton() {
   static bool raw = false, stable = false, longDone = false;
   static uint32_t rawAt = 0, downAt = 0;
   uint32_t now = millis();
   bool r = digitalRead(ENC_PIN_SW) == LOW;
+  // A short press woke the board: by now it may be let go already, before the debounce below could see it
+  if (wakePress) {
+    wakePress = false;
+    if (!r) { noteInput(); press(1); }
+  }
   if (r != raw) { raw = r; rawAt = now; }
   if (raw != stable && now - rawAt >= DEBOUNCE_MS) {
     stable = raw;
-    inputAt = now;
-    if (!screenOn && screenFound) oled.setPowerSave(0);
-    screenOn = true;
+    noteInput();
     if (stable) { downAt = now; longDone = false; }
-    else if (!longDone) pressShort();
+    else if (!longDone) press(1);
   }
   if (stable && !longDone && now - downAt >= LONG_PRESS_MS) {
     longDone = true;
-    pressLong();
+    press(2);
   }
+  buttonDown = stable;
+  if (pendingPress && !waitingWifi()) press(pendingPress);
 }
 
 // ---------- Screen ----------
@@ -260,22 +305,41 @@ void drawState() {
   drawBattery(oled.getStrWidth(top.c_str()));
   oled.drawHLine(0, 14, 128);
 
+  // Rows: the main light, the backlight and, with a battery, the battery (then the rows stand closer)
+  const int yMain = BATT_ENABLED ? 27 : 30, yBack = BATT_ENABLED ? 40 : 48, yBatt = 53;
   oled.setFont(u8g2_font_6x10_tr);
-  oled.drawStr(0, 29, "Main");
-  oled.drawStr(0, 47, "Back");
+  oled.drawStr(0, yMain - 1, "Main");
+  oled.drawStr(0, yBack - 1, "Back");
   oled.setFont(u8g2_font_7x13B_tr);
   String m = !v.known ? "?" : v.mainOn ? String(v.bright) + "%" : "off";
-  oled.drawStr(34, 30, m.c_str());
+  oled.drawStr(34, yMain, m.c_str());
   if (v.known && v.mainOn) {
-    oled.drawFrame(70, 22, 58, 8);
-    oled.drawBox(72, 24, 54 * constrain(v.bright, 0, 100) / 100, 4);
+    oled.drawFrame(70, yMain - 8, 58, 8);
+    oled.drawBox(72, yMain - 6, 54 * constrain(v.bright, 0, 100) / 100, 4);
   }
   String b = !v.known ? "?" : v.bgOn ? effectName(v) : "off";
-  oled.drawStr(34, 48, b.c_str());
+  oled.drawStr(34, yBack, b.c_str());
+
+  if (BATT_ENABLED) {
+    // The charge in large digits, the voltage (or "charging") on the right in small ones
+    BatteryView bv;
+    batteryView(bv);
+    oled.setFont(u8g2_font_6x10_tr);
+    oled.drawStr(0, yBatt - 1, "Batt");
+    oled.setFont(u8g2_font_7x13B_tr);
+    oled.drawStr(34, yBatt, bv.present ? (String(bv.pct) + "%").c_str() : "no cell");
+    if (bv.present) {
+      char right[12];
+      if (bv.charging) snprintf(right, sizeof(right), "charging");
+      else snprintf(right, sizeof(right), "%.2f V", bv.mv / 1000.0f);
+      oled.setFont(u8g2_font_6x10_tr);
+      oled.drawStr(128 - oled.getStrWidth(right), yBatt - 1, right);
+    }
+  }
 
   String status;
   if (toastAt && millis() - toastAt < TOAST_MS) status = toastText;
-  else if (!wifi) status = "no Wi-Fi";
+  else if (!wifi) status = wokeAt ? "waking up..." : "no Wi-Fi";
   else if (v.silent) status = "lamp: no reply";
   else if (!v.known) status = "lamp: waiting";
   else status = "lamp: ok";  // the address to open is in the top line
@@ -328,9 +392,7 @@ void panelBegin() {
   pinMode(ENC_PIN_A, INPUT_PULLUP);
   pinMode(ENC_PIN_B, INPUT_PULLUP);
   pinMode(ENC_PIN_SW, INPUT_PULLUP);
-  encAB = (digitalRead(ENC_PIN_A) << 1) | digitalRead(ENC_PIN_B);
-  attachInterrupt(digitalPinToInterrupt(ENC_PIN_A), encIsr, CHANGE);
-  attachInterrupt(digitalPinToInterrupt(ENC_PIN_B), encIsr, CHANGE);
+  attachEncoder();
   inputAt = millis();
 
   Wire.begin(OLED_SDA, OLED_SCL);
@@ -363,6 +425,23 @@ void panelGoodbye(const char *line1, const char *line2) {
   oled.setPowerSave(1);  // a lit OLED would keep drawing current in deep sleep
 }
 
+bool panelBusy() { return knobLevel >= 0 || pendingPress || buttonDown || waitingWifi(); }
+
+void panelSleep() {
+  // The wake-up sets the pins' interrupts to a level; an edge interrupt left on would fire over and over after it
+  detachInterrupt(digitalPinToInterrupt(ENC_PIN_A));
+  detachInterrupt(digitalPinToInterrupt(ENC_PIN_B));
+  screenOn = false;
+  if (screenFound) oled.setPowerSave(1);
+}
+
+void panelWake() {
+  attachEncoder();  // right away: the turn that woke the board goes on, its next steps are counted
+  wakePress = digitalRead(ENC_PIN_SW) == LOW;
+  wokeAt = millis() | 1;
+  noteInput();
+}
+
 void panelLoop() {
   handleButton();
   handleKnob();
@@ -380,5 +459,8 @@ void panelBegin() {}
 void panelLoop() {}
 bool panelScreenFound() { return false; }
 void panelGoodbye(const char *, const char *) {}
+bool panelBusy() { return false; }
+void panelSleep() {}
+void panelWake() {}
 
 #endif

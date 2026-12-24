@@ -7,17 +7,18 @@ The project exists because the original remote was lost. The Yeelight cloud is n
 ## Features
 
 - **Quick controls (top block, always visible):** two power tiles (main light and backlight) and a "Turn everything off / on" button.
-- **Main light settings (collapsed):** brightness and color temperature; the header shows the current values.
+- **Main light settings (collapsed):** brightness and color temperature; the header shows the current values. Values set while the light is off are applied when you turn it on.
 - **Backlight schemes (open, can be collapsed):** one grid with every backlight scheme: Solid, White, color cycling (Rainbow, Warm, Cold, Neon, Pastel) and effects (Wave, Campfire, Candle, Sunset, Sunrise, Storm, Ocean, Lava, Heartbeat, Garland, Police). A scheme button turns the backlight on by itself; the lit scheme is highlighted, and the collapsed header names it. The main light and the backlight are switched separately: turning the main light off does not touch the backlight or its effect.
-- **Backlight settings (collapsed):** "Lock color" (stops an effect on the current color), effect speed, "Brightness swing" for color cycling, color and saturation. The backlight brightness is always 100%.
+- **Backlight settings (collapsed):** "Lock color" (stops an effect on the current color), effect speed, "Brightness swing" for color cycling, color and saturation. A color picked while the backlight is off is used when you turn it on. The backlight brightness is always 100%.
 - **Sleep timer:** the backlight fades out over the chosen time (up to 120 minutes on the page, up to 240 through the API).
 - **Scenes:** up to 8 saved backlight settings, stored in the board's memory and kept across reboots.
 - **System block:** firmware version and build date, chip, uptime and why the board last started (power-on, reboot, crash, watchdog, brown-out), memory, server load, temperature, Wi-Fi (with the number of drops), IP, board reboot. The version is also shown next to the page title.
 - **Terminal API block:** ready-made `curl` commands with a copy button.
 - **Home-screen app:** "Add to Home Screen" on a phone gives the remote its own icon and opens it without the browser bar.
-- **Firmware update over Wi-Fi:** from the System block (pick `firmware.bin`) or from PlatformIO (`pio run -e ota -t upload`).Also use the command 'pio run -e ota -t upload --upload-port <your_ip_address_here>'
+- **Firmware update over Wi-Fi:** from the System block (pick `firmware.bin`) or from PlatformIO (`pio run -e ota -t upload`, with `--upload-port <address>` for a board at another address).
 - **Panel on the board (optional):** a rotary encoder turns the main light brightness and switches everything off with a press; a small screen shows the board's address and the state of both lights. See [Panel: encoder and screen](#panel-encoder-and-screen).
 - **Battery (optional):** the board runs from an 18650 cell charged by a TP4056 module; the screen and the System block show the charge. See [Battery: 18650 and TP4056](#battery-18650-and-tp4056).
+- **Sleep on the battery:** after 2 minutes without use the board goes to light sleep, after 30 minutes to deep sleep; a turn or a press of the knob wakes it. See [Sleep](#sleep).
 - **Protection:** other web sites cannot switch the lamp through your browser; an optional password (`API_TOKEN`) for the page and the API.
 
 The effects run on the lamp itself; the board only starts them. At any moment the whole backlight shows one color: the lamp cannot show different colors along its length.
@@ -90,9 +91,9 @@ The board works without them; if they are connected, the lamp can be controlled 
 | Short press | Everything off. If everything is already off: both lights on (main light at its last brightness), like "Turn everything off / on" on the page. |
 | Long press (0.7 s) | Backlight on / off. |
 
-The screen shows the board's address (open it in a browser), the battery charge in the top right corner (if a battery is measured), the main light (`off` or brightness with a bar), the backlight (`off`, `color`, the effect's name or the sleep timer) and a status line: `lamp: ok`, `lamp: no reply`, `lamp: waiting`, `no Wi-Fi` or what the last press did. While the knob turns, the screen shows the brightness in large digits.
+The screen shows the board's address (open it in a browser), the battery icon in the top right corner (if a battery is measured), the main light (`off` or brightness with a bar), the backlight (`off`, `color`, the effect's name or the sleep timer), the battery (`Batt`: the charge in percent and the cell's voltage, `charging` while the TP4056 charges if `BATT_CHRG_PIN` is wired, `no cell` when the switch is off; only with `BATT_ENABLED 1`) and a status line: `lamp: ok`, `lamp: no reply`, `lamp: waiting`, `no Wi-Fi` or what the last press did. While the knob turns, the screen shows the brightness in large digits.
 
-The screen turns off 30 s after the last turn or press, so the picture does not burn into the OLED. Any turn or press turns it on again and acts at once. While the screen is off the panel sends the lamp nothing; while it is on, it reads the lamp's state when the kept one is older than 30 s, like an open page.
+The screen turns off 30 s after the last turn or press, so the picture does not burn into the OLED. Any turn or press turns it on again and acts at once. On the battery the board also sleeps after a while without use, and the knob wakes it: see [Sleep](#sleep). While the screen is off the panel sends the lamp nothing; while it is on, it reads the lamp's state when the kept one is older than 30 s, like an open page.
 
 The knob does not send every click: the lamp takes at most 36 commands a minute from the board. While the knob turns, the brightness goes to the lamp at most every 2 s; when it stops, the last value goes after 0.3 s.
 
@@ -204,7 +205,7 @@ Why it is wired this way:
 
 **Charging indicator (optional):** the board shows "charging" when it sees the TP4056's `CHRG` pin pulled low. The module has no pad for it: solder a thin wire to pin 7 of the TP4056 chip (counting from the dot; this pin also goes to the red LED) and connect it to a free board pin, for example GPIO20, then set `BATT_CHRG_PIN 20`. Without it the charge level is still shown.
 
-**How long a cell lasts:** the board keeps Wi-Fi on all the time, with the Wi-Fi power saving (modem sleep) off: with it the radio dozes between the router's beacons, and the page answered with delays of up to 300 ms or not at all now and then. So it is days, not weeks. An ESP32 with the radio always on usually draws 70-100 mA, so a 3000 mAh cell lasts about 30-40 hours (not measured on this board). The screen turns off by itself (`SCREEN_SLEEP_S`), which helps a little.
+**How long a cell lasts:** while the board is awake it keeps Wi-Fi on, with the Wi-Fi power saving (modem sleep) off: with it the radio dozes between the router's beacons, and the page answered with delays of up to 300 ms or not at all now and then. An ESP32 with the radio on usually draws 70-100 mA, so awake all the time a 3000 mAh cell would last about 30-40 hours (not measured on this board). That is why on the battery the board sleeps when nobody uses it (see [Sleep](#sleep)): then the cell lasts as long as the board is used, plus about a milliamp in deep sleep.
 
 **When the cell is empty** (below 3.35 V for 30 s), the screen shows "Battery empty / charge it" for 3 s and the board goes to deep sleep: Wi-Fi, the page and the encoder stop. This keeps the cell from running down to the protection's cut-off, and the board from restarting again and again on a sagging voltage. In deep sleep:
 
@@ -232,11 +233,46 @@ Defaults are in `src/battery.h`. Without `BATT_ENABLED 1` the board measures not
 #define BATT_CHECK_MIN 10    // in deep sleep the cell is measured this often, minutes
 ```
 
-The encoder button wakes the board only on GPIO0-GPIO7 (`ENC_PIN_SW`, GPIO2 by default): other pins cannot wake the ESP32-C6 from deep sleep.
+The encoder button wakes the board only on GPIO0-GPIO7 (`ENC_PIN_SW`, GPIO2 by default): other pins cannot wake the ESP32-C6 from deep sleep. From this sleep only the button wakes it, not a turn: a knob bumped in a bag would start the board on an empty cell again and again.
 
 **Calibration:** measure the cell with a multimeter (switch on) and compare it with the voltage in the System block. If they differ, set `BATT_SCALE` to `2.0 * <multimeter> / <page>`. Resistors have a tolerance of 1-5%, so a difference of a few hundredths of a volt is normal.
 
 The charge level comes from the voltage and is approximate: under the Wi-Fi load the voltage sags a little, and while the cell charges it reads higher than it is. The monitor prints the voltage every 10 s: `Wi-Fi ok, page: http://..., battery 3.92 V 72%`.
+
+## Sleep
+
+On the battery the board sleeps when nobody uses it: Wi-Fi with the radio on takes 70-100 mA, the cell would last only a day or two. "Use" is a turn or a press of the knob and any request to the board: the page, `curl`, a firmware update.
+
+| After this long without use | The board | What wakes it | After the wake |
+| --- | --- | --- | --- |
+| 2 min (`LIGHT_SLEEP_S`) | **Light sleep.** The screen and Wi-Fi are off, the board keeps its memory (the effect started from it, the counters in the System block). | A turn or a press: within a few milliseconds. | Wi-Fi is back in 1-3 s (the screen shows `waking up...`). The turn or press that woke the board is then carried out: turn the knob and the brightness changes once Wi-Fi is back. |
+| 30 min (`DEEP_SLEEP_MIN`), light sleep counted | **Deep sleep.** Almost everything is off. | A turn or a press. | The board starts anew, like after switching it on: about 3-5 s until the screen shows the lamp. The turn or press that woke it only wakes it; turns made while it connects are carried out once it is connected. |
+
+While the board sleeps, the page and the API do not answer: the page says the board did not respond. Turn the knob, and in a few seconds the page works again. An open page keeps the board awake (it asks for the state every 15 s); a page in a hidden tab or a phone app in the background does not.
+
+The board does not sleep:
+
+- while its USB port is connected to a computer (it then runs from USB);
+- while the TP4056 charges, if `BATT_CHRG_PIN` is wired;
+- without a cell (or with the switch off), and with `BATT_ENABLED 0`: it then runs from a USB power supply;
+- with `PANEL_ENABLED 0`: nothing could wake it.
+
+The empty-cell sleep (see [Battery](#battery-18650-and-tp4056)) works as before and goes first.
+
+The System block shows how many light sleeps there were since the start next to the uptime; "Last start: wake from deep sleep" means the board was woken from deep sleep.
+
+### Sleep settings in `config.h`
+
+Defaults are in `src/power.h`.
+
+```cpp
+#define LIGHT_SLEEP_S  120   // light sleep after this many seconds without use; 0 - no light sleep
+#define DEEP_SLEEP_MIN 30    // deep sleep after this many minutes without use; 0 - never
+```
+
+With `LIGHT_SLEEP_S 0` the board goes straight to deep sleep after `DEEP_SLEEP_MIN`. Light sleep can be woken by the encoder on any pin; deep sleep only by GPIO0-GPIO7, which the default `ENC_PIN_A`, `ENC_PIN_B` and `ENC_PIN_SW` (GPIO0, 1, 2) are. With all three on other pins the board uses light sleep only.
+
+Each encoder pin wakes the board when it leaves the level it had when the board fell asleep, so an encoder that rests with a line pulled low (some half-step ones) works too. Such a line draws about 0.3 mA through the module's 10 kΩ pull-up all the time; turn the knob one click to stop it.
 
 ## Enclosure (3D print)
 
@@ -244,7 +280,7 @@ The `enclosure/` folder has a printable case for the board with the panel and th
 
 ![The enclosure](enclosure/out/view_front.png)
 
-Inside, the cell lies along the front. The two boards stand behind it with their USB-C sockets in the back wall, so the cables leave away from you: the left opening is for flashing the ESP32, the right one for charging. The screen (left) and the knob (right) sit in one row over the boards: the screen over the ESP32, the encoder over the TP4056.
+Inside, the cell lies along the front. The two boards stand behind it with their USB-C sockets in the back wall, so the cables leave away from you: the left opening is for flashing the ESP32, the right one for charging. The screen (left) and the knob (right) sit in one row over the boards: the screen over the ESP32, the encoder over the TP4056. Slanted slots in the back and side walls and slots in the base let the air through, because the TP4056 warms up while charging.
 
 ![Inside](enclosure/out/view_inside.png)
 
@@ -266,7 +302,7 @@ The parts take about 55 g of PLA: the cover 29 g, the base 13 g, the knob 13 g.
 
 | Part | Lies on | Supports |
 | --- | --- | --- |
-| `cover.stl` | its flat top | none: the walls, the bosses, the ribs and the screen's guide pins all grow straight up from the top. The top's edge is a 45° chamfer and the switch's rails end in a 45° slope, so nothing overhangs; the USB openings' upper edges are short bridges. |
+| `cover.stl` | its flat top | none: the walls, the bosses, the ribs and the screen's guide pins all grow straight up from the top. The top's edge is a 45° chamfer and the switch's rails end in a 45° slope, so nothing overhangs; the vent slots run at 45° too, and the USB openings' upper edges are short bridges. |
 | `base.stl` | its flat bottom | none |
 | `knob.stl` | its open bottom | none; the top of the nut recess is a short bridge |
 
@@ -276,10 +312,10 @@ The STL files are already laid on these faces, and `enclosure.3mf` has all three
 
 1. Measure your modules with calipers and compare them with `enclosure/params.py`. Boards of the same name differ by a millimetre or two from seller to seller. Measure the cell's length too: an unprotected cell with a button top is about 65.5 mm (`CELL_LEN`), a protected one 67-70 mm. If yours differ, change the numbers and rebuild (see below).
 2. Inserts: do this first, while the cover is empty. Lay the cover on its top. Set an insert on the hole in each of the 4 bosses and press it in straight with a soldering iron set to about your printing temperature. Let it sink under light pressure and stop when it is flush with the boss or 0.1-0.2 mm below it: an insert that stands proud keeps the base from closing.
-3. Encoder: push it from inside through the hole in the top, its pin header towards the screen, and fix it with its washer and nut on the top. Press the knob onto the shaft: the flat of the shaft goes to the flat of the hole, and the nut hides in the recess under the knob.
+3. Encoder: push it from inside through the hole in the top, its pin header towards the screen, and fix it with its washer and nut on the top. Press the knob onto the shaft: the nut hides in the recess under it. The hole is round, 6.0 mm, for a plain round shaft, and only the tight fit holds the knob. If it is too tight or too loose, change `SHAFT_FIT` in `params.py` and rebuild.
 4. Screen: from inside, put the OLED's 4 mounting holes onto the 4 guide pins round the window, glass first and the pin header towards the back wall: the glass drops into its recess behind the window. About 2 mm of each pin sticks out of the board: melt the tips flat with a soldering iron (or put a drop of glue on them) to hold the board. The picture is the right way up with the default `OLED_FLIP 0`.
 5. Switch: put it between the two rails at the right wall with the lever through the slot, and fix it with a drop of hot glue.
-6. Base: solder the wires to the contact plates' tabs and drop the plates into the slots of the end blocks, the flat `+` plate on the right, the spring `-` plate on the left, contacts facing in. Push the cell in against the spring and lay it into the saddles; two pads under the cover's top keep it from lifting once the case is closed. Press the ESP32-C6-Zero into the left seat and the TP4056 into the right one, USB sockets towards the back wall.
+6. Base: solder the wires to the contact plates' tabs and drop the plates into the slots of the end blocks, the flat `+` plate on the right, the spring `-` plate on the left, contacts facing in. Push the cell in against the spring and lay it into the saddles; two pads under the cover's top keep it from lifting once the case is closed. Lay the ESP32-C6-Zero on the plate on the left and the TP4056 on the right, over their vent slots, USB sockets towards the back wall. The plate has no seats for the boards: fix them, for example with double-sided tape, so that plugging in a cable does not push them back. Check that the sockets line up with the openings before you fix them.
 7. Close the case: drive the 4 screws from below through the base into the inserts, and stick the bumpers into the round recesses.
 
 ### Rebuilding the model
@@ -297,7 +333,7 @@ python build_cad.py --no-ribs         # only the cover without the ribs, for the
 python verify_fea.py out/cover_model.stl out/cover_noribs.stl
 ```
 
-`build_cad.py` needs the command-line tool of SolidCraft. It runs `solidcraft-cli` from `PATH`; set `SOLIDCRAFT_CLI` to use another path. It also saves `out/enclosure.sc`, the design with its full history, which opens in SolidCraft (about 17 MB, so it is not in the repository). `out/enclosure.step` (the three parts) and `out/assembly.step` (with the modules' mock-ups) open in any CAD program. `build_cad.py --script-only` writes only the commands, `out/script.json`; run them in an open SolidCraft window (its MCP `batch` tool takes the file) to watch the model being built.
+`build_cad.py` needs the command-line tool of SolidCraft. It runs `solidcraft-cli` from `PATH`; set `SOLIDCRAFT_CLI` to use another path. It also saves `out/enclosure.sc`, the design with its full history, which opens in SolidCraft (about 20 MB, so it is not in the repository). `out/enclosure.step` (the three parts) and `out/assembly.step` (with the modules' mock-ups) open in any CAD program. `build_cad.py --script-only` writes only the commands, `out/script.json`; run them in an open SolidCraft window (its MCP `batch` tool takes the file) to watch the model being built.
 
 How the shape is made:
 
@@ -305,7 +341,7 @@ How the shape is made:
 - **Topology optimisation.** `topopt.py` fills the inside of the cover with 1.5 mm cubes and runs SIMP with a density filter and Heaviside projection. It looks for the stiffest layout of 12% of the volume under five loads: a 25 N press on the knob, a 10 N side push on the knob top along X and along Y, 10 N on the screen's bezel and 40 N from a palm on the front of the top. The screw bosses hold the cover, and the rim is held sideways. The skin and the bosses always stay; the space for the modules is kept empty.
 - **From the result to ribs.** The optimised material is a set of plates under the top: along the encoder's right side between the right screw bosses, behind the encoder, and a post at the back wall between the USB sockets. Over the cell there is room only for a thicker top, which the cell's pads give. `ribs.py` turns the plates into three flat 2 mm ribs. Each rib's lower edge is a spline traced from the optimised material and kept clear of the modules. Flat ribs keep the model a clean B-rep and print predictably. `verify_fea.py` voxelises the cover's STL and runs the same five loads, so the cover with ribs can be compared with the plain shell.
 
-What the ribs give (`verify_fea.py`, PLA E = 3.5 GPa, the mean displacement where the load is applied):
+What the ribs give (`verify_fea.py`, PLA E = 3.5 GPa, the mean displacement where the load is applied; calculated before the vent slots were added):
 
 | Load | Plain 2 mm shell, 27 g | With the ribs, 28 g |
 | --- | --- | --- |
@@ -373,7 +409,7 @@ Parameters can be combined with `&`.
 
 The remote is built the way it is because of these:
 
-- The lamp's documented limit is 60 commands per minute, but when it gets a new connection for every command it goes silent for about a minute already at ~45 per minute (it accepts the connection and does not reply). It also sometimes does not accept a new connection at all for several seconds. Over one open connection it took 45 commands per minute for 3 minutes without a problem. So the board keeps one connection to the lamp open and sends every command over it; if the connection breaks, the next command opens a new one (and a command that hit a closed connection is repeated once). The board also keeps at least 0.3 s between commands and sends no more than 36 commands in any 60 seconds (if the limit is reached it waits for up to 10 seconds, then skips the command). The page sends slider commands no more than once per 2 s.
+- The lamp's documented limit is 60 commands per minute, but when it gets a new connection for every command it goes silent for about a minute already at ~45 per minute (it accepts the connection and does not reply). It also sometimes does not accept a new connection at all for several seconds. Over one open connection it took 45 commands per minute for 3 minutes without a problem. So the board keeps one connection to the lamp open and sends every command over it; if the connection breaks, the next command opens a new one (and a command that hit a closed connection is repeated once). The board also keeps at least 0.3 s between commands and sends no more than 36 commands in any 60 seconds (if the limit is reached it waits for up to 10 seconds, then skips the command). The page sends slider commands no more than once per 2 s; commands that wait are joined into one request, and a newer command replaces the waiting ones it cancels ("backlight off" drops an effect that was not sent yet).
 - Over the open connection the lamp sends a notification on every change, also changes made from the Yeelight app or the remote. The board keeps the lamp state from them, so `/api/state` usually costs no lamp command: the board asks the lamp with `get_prop` at most once per 30 s, after any command, and after the connection was reopened. `/api/state?fresh=1` always asks the lamp. After the lamp failed to answer, the board does not ask it for the state for 10 s.
 - The `bg_set_power on` command replies "ok" but does not turn the backlight on. So the backlight is turned on with a `bg_set_scene` scene; then the board checks `bg_power` and, if needed, switches it with `bg_toggle`.
 - `set_power` acts on the main light only, in both directions: the backlight, its effect and its sleep timer keep running (checked on the lamp on 2026-12-08). So "Turn everything off" sends `power=off` and `bg_power=off`. `bg_power=off` on a backlight that is already off replies "ok". The API also has `main=dim`, which dims the main light to 1%.
@@ -423,6 +459,7 @@ The workflow `.github/workflows/ci.yml` runs on every push and pull request:
 │   ├── main.cpp               firmware: lamp connection, API, effects, scenes
 │   ├── panel.h, panel.cpp     encoder and screen on the board, their pins and options
 │   ├── battery.h, battery.cpp the 18650 voltage and the TP4056 charging signal
+│   ├── power.h, power.cpp     light and deep sleep without use, woken by the encoder
 │   ├── index_html.h           the web page as one string (HTML, CSS, JS)
 │   ├── icons.h                the app icons (generated by tools/make_icons.py)
 │   └── config.h               your Wi-Fi and lamp settings (not committed)
@@ -455,6 +492,8 @@ The version is the `FW_VERSION` define at the top of `src/main.cpp` (format `x.y
 ## Known limitations
 
 - The board speaks plain HTTP: the password travels over your Wi-Fi unencrypted.
+- On the battery the page does not answer while the board sleeps (see [Sleep](#sleep)): the board cannot keep Wi-Fi connected in light sleep. The Arduino build of the ESP-IDF has its automatic light sleep (which keeps Wi-Fi) turned off, and turning it on means rebuilding the framework.
+- The sleep current has not been measured on this board.
 - After the board reboots, a running effect is shown on the page as "Rainbow": the lamp does not say which effect is running.
 - Sunset turns the backlight off at the end, sunrise stays on the last color. The sleep timer fades in the color set on the sliders.
 - Not verified on a real lamp: long effect chains (campfire, storm, garland, police, lava, ocean), long sunset and sunrise durations (up to 30 minutes), the sleep timer up to 120 minutes, the `/api/scene` reply, and the `bg_flowing`, `bg_rgb` and `main_power` properties in `get_prop`. If the lamp replies with anything other than "ok", send the lines from the serial monitor: the command (`->`) and the reply (`<-`). Every line carries the board's uptime in milliseconds, and the command line also shows how long it waited for its turn (`waited`), so you can see where the time goes.
