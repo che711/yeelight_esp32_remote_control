@@ -7,9 +7,9 @@ The project exists because the original remote was lost. The Yeelight cloud is n
 ## Features
 
 - **Quick controls (top block, always visible):** two power tiles (main light and backlight) and a "Turn everything off / on" button.
-- **Main light settings (collapsed):** brightness and color temperature; the header shows the current values. Values set while the light is off are applied when you turn it on.
+- **Main light settings (collapsed):** brightness and color temperature; the header shows the current values. Values set while the light is off are applied when you turn it on from the page.
 - **Backlight schemes (open, can be collapsed):** one grid with every backlight scheme: Solid, White, color cycling (Rainbow, Warm, Cold, Neon, Pastel) and effects (Wave, Campfire, Candle, Sunset, Sunrise, Storm, Ocean, Lava, Heartbeat, Garland, Police). A scheme button turns the backlight on by itself; the lit scheme is highlighted, and the collapsed header names it. The main light and the backlight are switched separately: turning the main light off does not touch the backlight or its effect.
-- **Backlight settings (collapsed):** "Lock color" (stops an effect on the current color), effect speed, "Brightness swing" for color cycling, color and saturation. A color picked while the backlight is off is used when you turn it on. The backlight brightness is always 100%.
+- **Backlight settings (collapsed):** "Lock color" (stops an effect on the current color), effect speed, "Brightness swing" for color cycling, color and saturation. A color picked while the backlight is off is used when you turn it on from the page. The backlight brightness is always 100%.
 - **Sleep timer:** the backlight fades out over the chosen time (up to 120 minutes on the page, up to 240 through the API).
 - **Scenes:** up to 8 saved backlight settings, stored in the board's memory and kept across reboots.
 - **System block:** firmware version and build date, chip, uptime and why the board last started (power-on, reboot, crash, watchdog, brown-out), memory, server load, temperature, Wi-Fi (with the number of drops), IP, board reboot. The version is also shown next to the page title.
@@ -284,7 +284,7 @@ Inside, the cell lies along the front. The two boards stand behind it with their
 
 ![Inside](enclosure/out/view_inside.png)
 
-The parts take about 55 g of PLA: the cover 29 g, the base 13 g, the knob 13 g.
+The parts take about 53 g of PLA: the cover 28 g, the base 11 g, the knob 13 g.
 
 ![Section through the knob](enclosure/out/view_section.png)
 
