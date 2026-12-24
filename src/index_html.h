@@ -416,11 +416,21 @@ function setOn(id, on) {
 // off - turned off. The button toggles between lit (on or dim) and off.
 let mainMode = 'off';
 let mainSaved = 70;  // brightness before turning off
-let ctPending = false;  // the temperature was changed while the main light was off: send it with the turn-on
-function takeCt() {
-  if (!ctPending) return {};
-  ctPending = false;
-  return { ct: $('ct').value };
+// The sliders were moved while their light was off: the choice goes with the next turn-on, and until then the lamp's
+// state does not move them back (see refresh)
+let brightPending = false, ctPending = false, colorPending = false;
+
+// Turns the main light on: the brightness and temperature chosen while it was off, otherwise the previous brightness.
+// Sets the buttons and returns the parameters for the board
+function turnMainOn() {
+  const p = { power: 'on' };
+  if (brightPending) p.bright = $('bright').value;
+  else { $('bright').value = mainSaved; p.main = 'restore'; }
+  if (ctPending) p.ct = $('ct').value;
+  brightPending = ctPending = false;
+  updateLabel('bright');
+  setMain(+$('bright').value <= 1 ? 'dim' : 'on');
+  return p;
 }
 
 const MAIN_LABELS = { on: 'on', dim: 'dimmed', off: 'off' };
@@ -622,7 +632,32 @@ let lastSent = 0;
 let timer = null;
 let syncAfterSend = false;  // after a command read the lamp state: 'lock' - the color too, 'state' - only the switches
 
+// The commands that wait are joined into one request, and the board carries out its parts in its own order, not in
+// the order of the presses: "effect" and then "backlight off" would leave the effect running. So a command that
+// replaces the waiting ones takes them out of the queue.
+const MAIN_KEYS = ['power', 'main', 'bright', 'ct'];
+const BG_KEYS = ['bg_power', 'bg_flow', 'flow_ms', 'swing', 'hue', 'sat', 'bg_bright', 'bg_sleep'];
+
+function dropReplaced(params) {
+  if ('power' in params) {
+    if (params.power === 'off') {  // the values that were not sent yet wait for the next turn-on
+      if (+queued.bright > 1) brightPending = true;
+      if ('ct' in queued) ctPending = true;
+    }
+    MAIN_KEYS.forEach(k => delete queued[k]);
+  }
+  if ('bg_power' in params || 'bg_flow' in params || 'bg_sleep' in params) {
+    if (params.bg_power !== 'off') colorPending = false;  // the color goes with this command
+    else if ('hue' in queued) colorPending = true;
+    BG_KEYS.forEach(k => delete queued[k]);
+  } else if ('hue' in params && 'bg_sleep' in queued) {  // a new color cancels a sleep timer that was not sent yet
+    delete queued.bg_sleep;
+    queued.bg_flow = 'off';
+  }
+}
+
 function queue(params, now) {
+  dropReplaced(params);
   // Any other backlight command cancels the sleep timer on the lamp, and so the countdown on the page
   if (!('bg_sleep' in params) && ['hue', 'bg_flow', 'bg_bright', 'bg_power'].some(k => k in params)) sleepEnd = 0;
   Object.assign(queued, params);
@@ -719,9 +754,11 @@ function flush() {
       if (v > 1) mainSaved = v;
       if (mainMode !== 'off') setMain(v <= 1 ? 'dim' : 'on');
     }
-    // The lamp refuses brightness and temperature while the main light is off. The brightness is used by the
-    // next turn-on anyway (mainSaved), the temperature is sent together with it
-    if (mainMode === 'off') { if (id === 'ct') ctPending = true; return; }
+    // The lamp refuses brightness and temperature while the main light is off: they are sent with the next turn-on
+    if (mainMode === 'off') {
+      if (id === 'ct') ctPending = true; else brightPending = true;
+      return;
+    }
     queue({ [id]: $(id).value });
   });
 });
@@ -784,7 +821,7 @@ function leaveRainbow() {
     }
     updateLabel(id);
     // The lamp refuses a color while the backlight is off: the color stays on the sliders for the next turn-on
-    if (!isOn('bg_power')) return;
+    if (!isOn('bg_power')) { colorPending = true; return; }
     queue(usesColor() ? flowParams() : Object.assign({ hue: $('hue').value, sat: $('sat').value }, stop));
   });
 });
@@ -809,11 +846,7 @@ $('power').addEventListener('click', () => {
     setMain('off');
     queue({ power: 'off' }, true);
   } else {
-    // Turn the main light on and return the previous brightness
-    $('bright').value = mainSaved;
-    updateLabel('bright');
-    setMain('on');
-    queue(Object.assign({ power: 'on', main: 'restore' }, takeCt()), true);
+    queue(turnMainOn(), true);
   }
 });
 
@@ -834,7 +867,7 @@ $('bg_power').addEventListener('click', () => {
 });
 
 // Both lights with one press: power for the main light and bg_power for the backlight in one request.
-// On: the main light gets its previous brightness, the backlight the color from the sliders
+// On: the main light as with its own button (turnMainOn), the backlight in the color from the sliders
 $('all_power').addEventListener('click', () => {
   syncAfterSend = 'state';
   if (anyLit()) {
@@ -846,12 +879,10 @@ $('all_power').addEventListener('click', () => {
     updateSwatch();
     queue({ power: 'off', bg_power: 'off' }, true);  // bg_power also cancels the sleep timer on the page
   } else {
-    $('bright').value = mainSaved;
-    updateLabel('bright');
-    setMain('on');
+    const main = turnMainOn();
     setOn('bg_power', true);
     updateSwatch();
-    queue({ power: 'on', main: 'restore', ...takeCt(), bg_power: 'on',
+    queue({ ...main, bg_power: 'on',
             hue: $('hue').value, sat: $('sat').value, bg_bright: BG_BRIGHT }, true);
   }
 });
@@ -871,7 +902,10 @@ function refresh(force, applyColor) {
       setStatus(j.ok, j.error === 'refused' ? 'refused' : '');
       if (!j.ok) return;
       if (!force && lastAction !== actionAtStart) return;  // the sliders were touched while the request ran: the reply is stale
-      if (j.main_saved > 1) mainSaved = j.main_saved;
+      // A light that is on shows its real values; what was chosen on the sliders while it is off stays there
+      if (j.power === 'on') brightPending = ctPending = false;
+      if (j.bg_power === 'on' || applyColor === true) colorPending = false;
+      if (j.main_saved > 1 && !brightPending) mainSaved = j.main_saved;
       setMain(j.power !== 'on' ? 'off' : (j.bright <= 1 ? 'dim' : 'on'));
       setOn('bg_power', j.bg_power === 'on');
       if (!stateLoaded) {  // the power buttons wait for the first lamp reply so they do not show an invented state
@@ -906,7 +940,7 @@ function refresh(force, applyColor) {
       }
       ['bright', 'ct', 'hue', 'sat'].forEach(id => {
         // During an effect the lamp color keeps changing, so the color sliders are left alone
-        const skip = flowing && (id === 'hue' || id === 'sat');
+        const skip = id === 'bright' ? brightPending : id === 'ct' ? ctPending : flowing || colorPending;
         if (!skip && j[id] !== undefined) $(id).value = j[id];
         updateLabel(id);
       });

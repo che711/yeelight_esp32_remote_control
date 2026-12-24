@@ -19,7 +19,7 @@
 // Firmware version, shown on the page next to the title. Change it with every release
 // (or pass -DFW_VERSION=\"x.y.z\" in build_flags).
 #ifndef FW_VERSION
-#define FW_VERSION "1.9.0"
+#define FW_VERSION "1.9.1"
 #endif
 
 // The password for /api/*: set it in config.h or build_flags; empty - no password
@@ -323,10 +323,20 @@ void api(const char *path, HTTPMethod method, void (*handler)()) {
 const uint32_t STATE_CACHE_MS = 30000;
 const uint32_t SILENT_PAUSE_MS = 10000;
 
+// While the main light is not dimmed, remember its brightness: "main=restore" and the panel's "all on" return to it.
+// The lamp reports the last brightness also while the light is off, so this works right after a start too.
+void rememberBright() {
+  int br = props[1].toInt();
+  if (br > 1) mainSaved = br;
+}
+
 // Makes sure props hold the lamp's state: asks the lamp unless the kept state is fresh (see above).
 // Returns nullptr if props are good, otherwise why not: "no reply" or "refused". Also used by the panel.
 const char *refreshProps(bool fresh) {
-  if (!fresh && propsAt && lamp.connected() && millis() - propsAt < STATE_CACHE_MS) return nullptr;
+  if (!fresh && propsAt && lamp.connected() && millis() - propsAt < STATE_CACHE_MS) {
+    rememberBright();  // a notification may have changed it since the last get_prop
+    return nullptr;
+  }
   if (!fresh && lampSilentAt && millis() - lampSilentAt < SILENT_PAUSE_MS) return "no reply";
   String list;
   for (int i = 0; i < PROP_N; i++) list += String(i ? ",\"" : "[\"") + PROP_NAMES[i] + "\"";
@@ -339,6 +349,7 @@ const char *refreshProps(bool fresh) {
   }
   for (int i = 0; i < PROP_N; i++) props[i] = i < n ? v[i] : String("");
   propsAt = millis() | 1;
+  rememberBright();
   return nullptr;
 }
 
@@ -359,8 +370,6 @@ void handleState() {
   // On this lamp "power" means "on" if at least one of the two lights (main or backlight) is on.
   // The state of the main light alone is reported by "main_power"; if the lamp did not return it, use "power".
   String mainPower = v[9].length() > 0 ? v[9] : v[0];
-  int mainBr = v[1].toInt();
-  if (mainBr > 1) mainSaved = mainBr;  // while the light is not dimmed, remember its brightness
   j += ",\"power\":\"" + mainPower + "\"";
   j += ",\"bright\":" + String(v[1].toInt());
   j += ",\"ct\":" + String(v[2].toInt());

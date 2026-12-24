@@ -7,15 +7,15 @@ The project exists because the original remote was lost. The Yeelight cloud is n
 ## Features
 
 - **Quick controls (top block, always visible):** two power tiles (main light and backlight) and a "Turn everything off / on" button.
-- **Main light settings (collapsed):** brightness and color temperature; the header shows the current values.
+- **Main light settings (collapsed):** brightness and color temperature; the header shows the current values. Values set while the light is off are applied when you turn it on.
 - **Backlight schemes (open, can be collapsed):** one grid with every backlight scheme: Solid, White, color cycling (Rainbow, Warm, Cold, Neon, Pastel) and effects (Wave, Campfire, Candle, Sunset, Sunrise, Storm, Ocean, Lava, Heartbeat, Garland, Police). A scheme button turns the backlight on by itself; the lit scheme is highlighted, and the collapsed header names it. The main light and the backlight are switched separately: turning the main light off does not touch the backlight or its effect.
-- **Backlight settings (collapsed):** "Lock color" (stops an effect on the current color), effect speed, "Brightness swing" for color cycling, color and saturation. The backlight brightness is always 100%.
+- **Backlight settings (collapsed):** "Lock color" (stops an effect on the current color), effect speed, "Brightness swing" for color cycling, color and saturation. A color picked while the backlight is off is used when you turn it on. The backlight brightness is always 100%.
 - **Sleep timer:** the backlight fades out over the chosen time (up to 120 minutes on the page, up to 240 through the API).
 - **Scenes:** up to 8 saved backlight settings, stored in the board's memory and kept across reboots.
 - **System block:** firmware version and build date, chip, uptime and why the board last started (power-on, reboot, crash, watchdog, brown-out), memory, server load, temperature, Wi-Fi (with the number of drops), IP, board reboot. The version is also shown next to the page title.
 - **Terminal API block:** ready-made `curl` commands with a copy button.
 - **Home-screen app:** "Add to Home Screen" on a phone gives the remote its own icon and opens it without the browser bar.
-- **Firmware update over Wi-Fi:** from the System block (pick `firmware.bin`) or from PlatformIO (`pio run -e ota -t upload`).Also use the command 'pio run -e ota -t upload --upload-port <your_ip_address_here>'
+- **Firmware update over Wi-Fi:** from the System block (pick `firmware.bin`) or from PlatformIO (`pio run -e ota -t upload`, with `--upload-port <address>` for a board at another address).
 - **Panel on the board (optional):** a rotary encoder turns the main light brightness and switches everything off with a press; a small screen shows the board's address and the state of both lights. See [Panel: encoder and screen](#panel-encoder-and-screen).
 - **Battery (optional):** the board runs from an 18650 cell charged by a TP4056 module; the screen and the System block show the charge. See [Battery: 18650 and TP4056](#battery-18650-and-tp4056).
 - **Sleep on the battery:** after 2 minutes without use the board goes to light sleep, after 30 minutes to deep sleep; a turn or a press of the knob wakes it. See [Sleep](#sleep).
@@ -280,7 +280,7 @@ The `enclosure/` folder has a printable case for the board with the panel and th
 
 ![The enclosure](enclosure/out/view_front.png)
 
-Inside, the cell lies along the front. The two boards stand behind it with their USB-C sockets in the back wall, so the cables leave away from you: the left opening is for flashing the ESP32, the right one for charging. The screen (left) and the knob (right) sit in one row over the boards: the screen over the ESP32, the encoder over the TP4056.
+Inside, the cell lies along the front. The two boards stand behind it with their USB-C sockets in the back wall, so the cables leave away from you: the left opening is for flashing the ESP32, the right one for charging. The screen (left) and the knob (right) sit in one row over the boards: the screen over the ESP32, the encoder over the TP4056. Slanted slots in the back and side walls and slots in the base let the air through, because the TP4056 warms up while charging.
 
 ![Inside](enclosure/out/view_inside.png)
 
@@ -302,7 +302,7 @@ The parts take about 55 g of PLA: the cover 29 g, the base 13 g, the knob 13 g.
 
 | Part | Lies on | Supports |
 | --- | --- | --- |
-| `cover.stl` | its flat top | none: the walls, the bosses, the ribs and the screen's guide pins all grow straight up from the top. The top's edge is a 45° chamfer and the switch's rails end in a 45° slope, so nothing overhangs; the USB openings' upper edges are short bridges. |
+| `cover.stl` | its flat top | none: the walls, the bosses, the ribs and the screen's guide pins all grow straight up from the top. The top's edge is a 45° chamfer and the switch's rails end in a 45° slope, so nothing overhangs; the vent slots run at 45° too, and the USB openings' upper edges are short bridges. |
 | `base.stl` | its flat bottom | none |
 | `knob.stl` | its open bottom | none; the top of the nut recess is a short bridge |
 
@@ -312,10 +312,10 @@ The STL files are already laid on these faces, and `enclosure.3mf` has all three
 
 1. Measure your modules with calipers and compare them with `enclosure/params.py`. Boards of the same name differ by a millimetre or two from seller to seller. Measure the cell's length too: an unprotected cell with a button top is about 65.5 mm (`CELL_LEN`), a protected one 67-70 mm. If yours differ, change the numbers and rebuild (see below).
 2. Inserts: do this first, while the cover is empty. Lay the cover on its top. Set an insert on the hole in each of the 4 bosses and press it in straight with a soldering iron set to about your printing temperature. Let it sink under light pressure and stop when it is flush with the boss or 0.1-0.2 mm below it: an insert that stands proud keeps the base from closing.
-3. Encoder: push it from inside through the hole in the top, its pin header towards the screen, and fix it with its washer and nut on the top. Press the knob onto the shaft: the flat of the shaft goes to the flat of the hole, and the nut hides in the recess under the knob.
+3. Encoder: push it from inside through the hole in the top, its pin header towards the screen, and fix it with its washer and nut on the top. Press the knob onto the shaft: the nut hides in the recess under it. The hole is round, 6.0 mm, for a plain round shaft, and only the tight fit holds the knob. If it is too tight or too loose, change `SHAFT_FIT` in `params.py` and rebuild.
 4. Screen: from inside, put the OLED's 4 mounting holes onto the 4 guide pins round the window, glass first and the pin header towards the back wall: the glass drops into its recess behind the window. About 2 mm of each pin sticks out of the board: melt the tips flat with a soldering iron (or put a drop of glue on them) to hold the board. The picture is the right way up with the default `OLED_FLIP 0`.
 5. Switch: put it between the two rails at the right wall with the lever through the slot, and fix it with a drop of hot glue.
-6. Base: solder the wires to the contact plates' tabs and drop the plates into the slots of the end blocks, the flat `+` plate on the right, the spring `-` plate on the left, contacts facing in. Push the cell in against the spring and lay it into the saddles; two pads under the cover's top keep it from lifting once the case is closed. Press the ESP32-C6-Zero into the left seat and the TP4056 into the right one, USB sockets towards the back wall.
+6. Base: solder the wires to the contact plates' tabs and drop the plates into the slots of the end blocks, the flat `+` plate on the right, the spring `-` plate on the left, contacts facing in. Push the cell in against the spring and lay it into the saddles; two pads under the cover's top keep it from lifting once the case is closed. Lay the ESP32-C6-Zero on the plate on the left and the TP4056 on the right, over their vent slots, USB sockets towards the back wall. The plate has no seats for the boards: fix them, for example with double-sided tape, so that plugging in a cable does not push them back. Check that the sockets line up with the openings before you fix them.
 7. Close the case: drive the 4 screws from below through the base into the inserts, and stick the bumpers into the round recesses.
 
 ### Rebuilding the model
@@ -333,7 +333,7 @@ python build_cad.py --no-ribs         # only the cover without the ribs, for the
 python verify_fea.py out/cover_model.stl out/cover_noribs.stl
 ```
 
-`build_cad.py` needs the command-line tool of SolidCraft. It runs `solidcraft-cli` from `PATH`; set `SOLIDCRAFT_CLI` to use another path. It also saves `out/enclosure.sc`, the design with its full history, which opens in SolidCraft (about 17 MB, so it is not in the repository). `out/enclosure.step` (the three parts) and `out/assembly.step` (with the modules' mock-ups) open in any CAD program. `build_cad.py --script-only` writes only the commands, `out/script.json`; run them in an open SolidCraft window (its MCP `batch` tool takes the file) to watch the model being built.
+`build_cad.py` needs the command-line tool of SolidCraft. It runs `solidcraft-cli` from `PATH`; set `SOLIDCRAFT_CLI` to use another path. It also saves `out/enclosure.sc`, the design with its full history, which opens in SolidCraft (about 20 MB, so it is not in the repository). `out/enclosure.step` (the three parts) and `out/assembly.step` (with the modules' mock-ups) open in any CAD program. `build_cad.py --script-only` writes only the commands, `out/script.json`; run them in an open SolidCraft window (its MCP `batch` tool takes the file) to watch the model being built.
 
 How the shape is made:
 
@@ -341,7 +341,7 @@ How the shape is made:
 - **Topology optimisation.** `topopt.py` fills the inside of the cover with 1.5 mm cubes and runs SIMP with a density filter and Heaviside projection. It looks for the stiffest layout of 12% of the volume under five loads: a 25 N press on the knob, a 10 N side push on the knob top along X and along Y, 10 N on the screen's bezel and 40 N from a palm on the front of the top. The screw bosses hold the cover, and the rim is held sideways. The skin and the bosses always stay; the space for the modules is kept empty.
 - **From the result to ribs.** The optimised material is a set of plates under the top: along the encoder's right side between the right screw bosses, behind the encoder, and a post at the back wall between the USB sockets. Over the cell there is room only for a thicker top, which the cell's pads give. `ribs.py` turns the plates into three flat 2 mm ribs. Each rib's lower edge is a spline traced from the optimised material and kept clear of the modules. Flat ribs keep the model a clean B-rep and print predictably. `verify_fea.py` voxelises the cover's STL and runs the same five loads, so the cover with ribs can be compared with the plain shell.
 
-What the ribs give (`verify_fea.py`, PLA E = 3.5 GPa, the mean displacement where the load is applied):
+What the ribs give (`verify_fea.py`, PLA E = 3.5 GPa, the mean displacement where the load is applied; calculated before the vent slots were added):
 
 | Load | Plain 2 mm shell, 27 g | With the ribs, 28 g |
 | --- | --- | --- |
@@ -409,7 +409,7 @@ Parameters can be combined with `&`.
 
 The remote is built the way it is because of these:
 
-- The lamp's documented limit is 60 commands per minute, but when it gets a new connection for every command it goes silent for about a minute already at ~45 per minute (it accepts the connection and does not reply). It also sometimes does not accept a new connection at all for several seconds. Over one open connection it took 45 commands per minute for 3 minutes without a problem. So the board keeps one connection to the lamp open and sends every command over it; if the connection breaks, the next command opens a new one (and a command that hit a closed connection is repeated once). The board also keeps at least 0.3 s between commands and sends no more than 36 commands in any 60 seconds (if the limit is reached it waits for up to 10 seconds, then skips the command). The page sends slider commands no more than once per 2 s.
+- The lamp's documented limit is 60 commands per minute, but when it gets a new connection for every command it goes silent for about a minute already at ~45 per minute (it accepts the connection and does not reply). It also sometimes does not accept a new connection at all for several seconds. Over one open connection it took 45 commands per minute for 3 minutes without a problem. So the board keeps one connection to the lamp open and sends every command over it; if the connection breaks, the next command opens a new one (and a command that hit a closed connection is repeated once). The board also keeps at least 0.3 s between commands and sends no more than 36 commands in any 60 seconds (if the limit is reached it waits for up to 10 seconds, then skips the command). The page sends slider commands no more than once per 2 s; commands that wait are joined into one request, and a newer command replaces the waiting ones it cancels ("backlight off" drops an effect that was not sent yet).
 - Over the open connection the lamp sends a notification on every change, also changes made from the Yeelight app or the remote. The board keeps the lamp state from them, so `/api/state` usually costs no lamp command: the board asks the lamp with `get_prop` at most once per 30 s, after any command, and after the connection was reopened. `/api/state?fresh=1` always asks the lamp. After the lamp failed to answer, the board does not ask it for the state for 10 s.
 - The `bg_set_power on` command replies "ok" but does not turn the backlight on. So the backlight is turned on with a `bg_set_scene` scene; then the board checks `bg_power` and, if needed, switches it with `bg_toggle`.
 - `set_power` acts on the main light only, in both directions: the backlight, its effect and its sleep timer keep running (checked on the lamp on 2026-12-08). So "Turn everything off" sends `power=off` and `bg_power=off`. `bg_power=off` on a backlight that is already off replies "ok". The API also has `main=dim`, which dims the main light to 1%.

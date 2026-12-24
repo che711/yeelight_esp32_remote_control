@@ -158,11 +158,6 @@ def usb_centres() -> dict[str, Vec3]:
             for name, b in board_boxes().items() if name in P.USB_OPEN}
 
 
-def dc_jack_inner_y() -> float:
-    """Y of the back wall's inner face at the DC jack (the nut sits against it, the body goes on towards -Y)."""
-    return wall_y(P.DC_X, P.WALL)
-
-
 # ---- Battery ----
 
 def cell_bottom() -> float:
@@ -304,11 +299,6 @@ def keepouts(margin: float = 1.0) -> list[OBox]:
     sb = P.SWITCH_BODY
     out.append(world_box("switch", sx - sb[1] - 7.0, sy - sb[0] / 2 - 1.0, sz - sb[2] / 2 - 1.5,
                          sx + 1.0, sy + sb[0] / 2 + 1.0, sz + sb[2] / 2 + 1.5).grown(m))
-    # the DC jack: its nut and body, the solder lugs and wires 4 mm beyond the body, and the way in from the wall
-    yi = dc_jack_inner_y()
-    rn = P.DC_NUT_D / 2
-    out.append(world_box("dc_jack", P.DC_X - rn, yi - P.DC_BODY_LEN - 4.0, P.DC_Z - rn, P.DC_X + rn, yi + P.WALL,
-                         P.DC_Z + rn).grown(m))
     return out
 
 
