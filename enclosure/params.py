@@ -1,7 +1,7 @@
 """Every dimension of the enclosure, in millimetres. The other scripts read them from here.
 
-Coordinates: X to the right, Y to the back (the user sits at -Y), Z up. Z = 0 is the bottom of the base plate
-and of the cover's rim; the rubber feet stand below it.
+Coordinates: X to the right, Y to the back (the user sits at -Y), Z up. Z = 0 is the cover's rim, where the base
+meets it; the base goes on down to Z = -BASE_DROP and the rubber feet stand below that.
 
 The layout: a low case with a flat top. The 18650 cell lies along X at the front, the two boards stand behind
 it with their USB-C sockets in the back wall (the cables leave away from the user): the ESP32 on the left, for
@@ -33,7 +33,7 @@ PLAN_SAMPLES = 96      # points of the periodic fit spline that carries the plan
 TOP_Z = 24.0           # the flat top
 TOP_CHAMFER = 2.5      # 45° chamfer round the top: the cover prints top down, so its edge must not overhang
 WALL = 2.0             # skin of the cover
-CLEAR = 0.25           # gap between the base plate and the cover's wall
+CLEAR = 0.25           # gap between the base's lip and the cover's wall
 
 # ---- Screen and knob: one row along X over the boards ----
 ROW_Y = 5.25           # the window's and the knob's centres along Y
@@ -84,7 +84,7 @@ PIN_TIP = 0.4          # chamfer of the pins' tips
 OLED_STACK = 4.5       # depth under the top's inner face: glass, board, parts on its back
 OLED_HEADER = (6.0, 9.0)  # the pin header's strip along the board's back edge and how deep its wires go
 
-# ---- Boards on the base plate: they lie flat, lengthwise along Y, their USB-C sockets in the back wall ----
+# ---- Boards, fixed in the cover: they lie flat, lengthwise along Y, their USB-C sockets in the back wall ----
 ESP_PCB = Box(25.5, 18.0, 1.0)        # Waveshare ESP32-C6-Zero: length (socket end), width, thickness
 TP_PCB = Box(28.0, 17.6, 1.6)         # TP4056 with protection, USB-C version
 # The boards' centres along X: the ESP32 as far left as the back-left screw boss lets it (1 mm off it), the TP4056
@@ -93,7 +93,7 @@ ESP_X = -20.0
 TP_X = 16.0
 USB_OVERHANG = 0.9     # the socket sticks out past the board's edge
 USB_H = 3.2            # socket height above the board
-BOARD_LIFT = 0.0       # the boards lie on the base plate: the seats (a 2 mm ring with a lip) are gone
+BOARD_LIFT = 0.0       # the boards' bottom above the level of the bosses' bottoms (BASE_T)
 BOARD_PARTS_H = 4.0    # parts and wires above the board
 USB_OPEN = ("esp", "tp")   # the boards whose USB-C socket gets an opening: flashing and charging
 # The opening fits the socket (8.94 x 3.26) with 0.3 mm round it. The socket's mouth is 0.3 mm behind a 2 mm wall,
@@ -118,12 +118,12 @@ VENT_GROUPS: tuple[tuple[str, str, float, float, float, int, int], ...] = (
     ("base", "base", 0.0, 2.6, 9.0, 1, 4),                 # between the boards, where nothing covers them
 )
 
-# ---- Battery: a bare 18650 cell between two contact plates, lying along X at the front ----
-# The base plate carries it: an end block at each side with a slot for a contact plate (the flat one for +, the
-# one with a spring for -) and two saddles under the cell. Two pads under the cover's top keep it from lifting.
+# ---- Battery: a bare 18650 cell, lying along X at the front ----
+# It is fixed in the cover, under two pads of the top. The first base was a plate that carried the cell between two
+# contact plates; the sizes of that bay stay here because the cover's ribs were optimised round it (S.keepouts).
 CELL_D = 18.6          # 18650: 18.0-18.5 mm across, plus play
 CELL_LEN = 65.5        # an unprotected cell with a button top; a protected one is 67-70 mm: measure yours
-CELL_SINK = 0.6        # the cell's bottom below the base plate's top: a groove in the plate
+CELL_SINK = 0.6        # the cell's bottom below the level of the bosses' bottoms (BASE_T)
 CELL_Y = -PLAN_B + WALL + CLEAR + CELL_D / 2 + 0.2 + 0.6   # the cell's axis: as far forward as the plate lets it
 GAP_POS = 1.5          # the + plate's face to the cell's end (its dimple and the cell's button fill it)
 GAP_NEG = 4.0          # the - plate's face to the cell's end: its spring, compressed
@@ -131,11 +131,9 @@ CONTACT = (12.0, 12.0, 0.5)   # a contact plate: width, height under its solder 
 CONTACT_TAB = 4.0      # the solder tab above the plate and the wire on it
 CONTACT_SLOT = 1.0     # the slot the plate drops into
 CONTACT_LIP = 0.8      # the lips in front of the plate's edges (they hold it in the slot)
-CONTACT_LIP_W = 1.5    # how far the lips reach over the plate's edges
 END_WALL = 1.2         # the end block behind the slot (the cover's wall stands right behind it)
 END_BLOCK_W = 14.0     # the end block along Y
-SADDLE = (6.0, 0.3)    # the saddles under the cell: width along X, height as a fraction of CELL_D
-SADDLE_X = 20.0        # the saddles' and the cover's hold-down pads' centres from the middle
+SADDLE_X = 20.0        # the cover's pads' centres from the middle
 CELL_PAD = (6.0, 8.0, 0.6)    # the pads under the top over the cell: along X, along Y, gap to the cell
 
 # ---- Power switch (SS12D00 mini slide switch) on the right wall ----
@@ -145,9 +143,20 @@ SWITCH_BODY = (8.7, 3.8, 3.7)          # along Y, into the case (X), along Z
 SWITCH_SLOT = (4.4, 2.4)               # lever travel 2 mm + lever 1.5 mm + play
 SWITCH_RAIL_T = 1.2                    # two rails either side of the body on the inner wall (a drop of glue holds it)
 
-# ---- Base plate and screws ----
-BASE_T = 2.4
-BASE_CHAMFER = 0.5
+# ---- Base and screws ----
+# The base is a tray that continues the cover's walls down. The first base, a flat plate inside the cover's rim, did
+# not close: the wiring under the boards stood 3-5 mm in its way. The cover is the same for both.
+BASE_T = 2.4           # the floor; the cover's bosses end this far above its rim (they were made for the plate)
+BASE_DROP = 6.0        # the walls' height: the floor is this much lower than the plate was
+BASE_CHAMFER = 1.0     # round the bottom
+LIP_T = 1.2            # a lip inside the cover's rim keeps the two halves in line
+LIP_CHAMFER = 0.5      # its lead-in
+LIP_NOTCH = 1.5        # no lip behind the boards (their USB ends are 0.3 mm from the wall): this much past each side
+POST_D = 9.8           # posts from the floor to the cover's bosses
+POST_GAP = 0.15        # the lip and the posts stop this short of the bosses, so the rims meet first
+SCREW_SEAT = 0.5       # the screws' heads sit this far below the rim, at the end of a bore from the bottom: M3x8 and
+                       # M3x10 fit as they did with the plate
+SCREW_BORE_D = 7.4     # the bore for the head and the hex key
 # The base is held by 4 countersunk M3 screws from below (ISO 10642, M3x8 or M3x10) in brass heat-set inserts
 # pressed into the cover's bosses: M3 x 5.7 with a 4.6 mm knurl, the common size (Ruthex, CNC Kitchen and the like).
 # The bosses stand at the side walls, behind the cell's end blocks and at the back corners.
@@ -161,6 +170,6 @@ INSERT_CHAMFER = 0.5   # lead-in at the hole's mouth; it also takes the plastic 
 SCREW_CLEAR_D = 3.4    # beyond the insert, room for the end of a longer screw
 SCREW_DEPTH = 11.0     # its full width from the boss's bottom (an M3x10 reaches 7.8, an M3x12 9.8)
 CSINK_D = 6.6
-FEET: tuple[tuple[float, float], ...] = ((-30.0, -20.5), (30.0, -20.5), (-31.0, 13.0), (31.0, 13.0))
+FEET: tuple[tuple[float, float], ...] = ((-30.0, -20.5), (30.0, -20.5), (-31.0, 12.0), (31.0, 12.0))
 FOOT_D = 8.6           # recesses for 8 mm self-adhesive rubber bumpers
 FOOT_DEPTH = 0.8

@@ -17,7 +17,7 @@ The project exists because the original remote was lost. The Yeelight cloud is n
 - **Home-screen app:** "Add to Home Screen" on a phone gives the remote its own icon and opens it without the browser bar.
 - **Firmware update over Wi-Fi:** from the System block (pick `firmware.bin`) or from PlatformIO (`pio run -e ota -t upload`, with `--upload-port <address>` for a board at another address).
 - **Panel on the board (optional):** a rotary encoder turns the main light brightness and switches everything off with a press; a small screen shows the board's address and the state of both lights. See [Panel: encoder and screen](#panel-encoder-and-screen).
-- **Battery (optional):** the board runs from an 18650 cell charged by a TP4056 module; the screen and the System block show the charge. See [Battery: 18650 and TP4056](#battery-18650-and-tp4056).
+- **Battery (optional):** the board runs from an 18650 cell charged by a TP4056 module; the screen and the System block show the charge, and both the screen and the page warn when a faulty charger overcharges the cell. See [Battery: 18650 and TP4056](#battery-18650-and-tp4056).
 - **Sleep on the battery:** after 2 minutes without use the board goes to light sleep, after 30 minutes to deep sleep; a turn or a press of the knob wakes it. See [Sleep](#sleep).
 - **Protection:** other web sites cannot switch the lamp through your browser; an optional password (`API_TOKEN`) for the page and the API.
 
@@ -207,6 +207,14 @@ Why it is wired this way:
 
 **How long a cell lasts:** while the board is awake it keeps Wi-Fi on, with the Wi-Fi power saving (modem sleep) off: with it the radio dozes between the router's beacons, and the page answered with delays of up to 300 ms or not at all now and then. An ESP32 with the radio on usually draws 70-100 mA, so awake all the time a 3000 mAh cell would last about 30-40 hours (not measured on this board). That is why on the battery the board sleeps when nobody uses it (see [Sleep](#sleep)): then the cell lasts as long as the board is used, plus about a milliamp in deep sleep.
 
+**When the cell is overcharged** (above 4.25 V), the bottom row of the screen shows `OVERCHARGED: unplug!` and the page shows a red warning with the voltage. A TP4056 must stop at 4.2 V; one that goes on charges the cell above its limit, which wears it out and can make it swell or catch fire. Unplug the charger and do not use that module again until it is checked or replaced.
+
+- The board only warns: it cannot stop the charging. The last protection is the module's own cut-off, which comes only at 4.25-4.35 V.
+- **With the switch off there is no warning:** the board has no power then. Charge with the switch on.
+- The board looks for it while asleep too: every 10 minutes (`BATT_CHECK_MIN`) it wakes for a moment to measure the cell, and if the cell is overcharged, it stays awake and turns the screen on.
+- The warning goes away below 4.22 V. Until then the board stays awake and so draws the cell down.
+- The voltage while charging reads higher than at rest. If a good charger sets the warning off, check `BATT_SCALE` first (see Calibration below).
+
 **When the cell is empty** (below 3.35 V for 30 s), the screen shows "Battery empty / charge it" for 3 s and the board goes to deep sleep: Wi-Fi, the page and the encoder stop. This keeps the cell from running down to the protection's cut-off, and the board from restarting again and again on a sagging voltage. In deep sleep:
 
 - every 10 minutes the board wakes for about a second and measures the cell. Once it is above 3.6 V (the cell was charged), the board starts as usual by itself;
@@ -230,12 +238,13 @@ Defaults are in `src/battery.h`. Without `BATT_ENABLED 1` the board measures not
 #define BATT_CHRG_PIN -1     // the TP4056 CHRG pin; -1 - not wired
 #define BATT_SLEEP_MV  3350  // below this for 30 s - deep sleep; 0 - never sleep
 #define BATT_WAKE_MV   3600  // from deep sleep the board starts by itself only above this
-#define BATT_CHECK_MIN 10    // in deep sleep the cell is measured this often, minutes
+#define BATT_CHECK_MIN 10    // asleep, the board measures the cell this often, minutes
+#define BATT_OVER_MV   4250  // above this - the overcharge warning; 0 - never
 ```
 
 The encoder button wakes the board only on GPIO0-GPIO7 (`ENC_PIN_SW`, GPIO2 by default): other pins cannot wake the ESP32-C6 from deep sleep. From this sleep only the button wakes it, not a turn: a knob bumped in a bag would start the board on an empty cell again and again.
 
-**Calibration:** measure the cell with a multimeter (switch on) and compare it with the voltage in the System block. If they differ, set `BATT_SCALE` to `2.0 * <multimeter> / <page>`. Resistors have a tolerance of 1-5%, so a difference of a few hundredths of a volt is normal.
+**Calibration:** with the switch on and the charger unplugged, measure the voltage between the switch's output (the top of the divider) and the board's `GND` with a multimeter, and compare it with the System block at the same moment. If they differ, set `BATT_SCALE` to `<current BATT_SCALE> * <multimeter> / <page>`. Resistors have a tolerance of 1-5%, so a difference of a few hundredths of a volt is normal.
 
 The charge level comes from the voltage and is approximate: under the Wi-Fi load the voltage sags a little, and while the cell charges it reads higher than it is. The monitor prints the voltage every 10 s: `Wi-Fi ok, page: http://..., battery 3.92 V 72%`.
 
@@ -254,10 +263,11 @@ The board does not sleep:
 
 - while its USB port is connected to a computer (it then runs from USB);
 - while the TP4056 charges, if `BATT_CHRG_PIN` is wired;
+- while the cell is overcharged: the warning stays on the screen;
 - without a cell (or with the switch off), and with `BATT_ENABLED 0`: it then runs from a USB power supply;
 - with `PANEL_ENABLED 0`: nothing could wake it.
 
-The empty-cell sleep (see [Battery](#battery-18650-and-tp4056)) works as before and goes first.
+The empty-cell sleep (see [Battery](#battery-18650-and-tp4056)) works as before and goes first. Every 10 minutes (`BATT_CHECK_MIN`) both sleeps are interrupted for a moment to measure the cell: an overcharged one wakes the board, an empty one sends it to the empty-cell sleep once it is in deep sleep.
 
 The System block shows how many light sleeps there were since the start next to the uptime; "Last start: wake from deep sleep" means the board was woken from deep sleep.
 
@@ -276,7 +286,7 @@ Each encoder pin wakes the board when it leaves the level it had when the board 
 
 ## Enclosure (3D print)
 
-The `enclosure/` folder has a printable case for the board with the panel and the battery: a low cover with a flat top, a base plate that carries the boards and a bare 18650 cell, and the knob. The files to print are in `enclosure/out/`. The case is about 83 × 56 × 24 mm; the knob stands 20 mm above the top.
+The `enclosure/` folder has a printable case for the board with the panel and the battery: a cover with a flat top that holds all the modules and a bare 18650 cell, a base that continues the cover's walls down, and the knob. The files to print are in `enclosure/out/`. The case is about 83 × 56 × 30 mm (the cover 24 mm, the base 6 mm); the knob stands 20 mm above the top.
 
 ![The enclosure](enclosure/out/view_front.png)
 
@@ -284,29 +294,31 @@ Inside, the cell lies along the front. The two boards stand behind it with their
 
 ![Inside](enclosure/out/view_inside.png)
 
-The parts take about 53 g of PLA: the cover 28 g, the base 11 g, the knob 13 g.
+The parts take about 58 g of PLA: the cover 28 g, the base 17 g, the knob 13 g.
 
 ![Section through the knob](enclosure/out/view_section.png)
 
 ### Enclosure parts
 
 - The printed cover, base and knob (PLA or PETG).
-- A pair of 18650 contact plates: a flat one for `+` and one with a spring for `-`, about 12 × 12 mm with a solder tab (sold as "18650 battery spring contact plate"). A cell with welded solder tabs works too: it lies in the same bay without the plates.
+- An 18650 cell with welded solder tabs.
 - 4 brass heat-set inserts, M3 × 5.7 mm with a 4.6 mm knurl. This is the common size (Ruthex, CNC Kitchen and the like). Other inserts need a different hole: set `INSERT_HOLE_D` and `INSERT_DEPTH` in `params.py` to the maker's numbers and rebuild.
 - 4 countersunk M3×8 or M3×10 screws (ISO 10642 / DIN 7991).
 - The nut and washer that come with the encoder.
 - 4 rubber bumpers, 8 mm across.
-- Hot glue for the switch.
+- Hot glue for the switch and the boards, double-sided foam tape for the cell.
 
 ### Printing
 
 | Part | Lies on | Supports |
 | --- | --- | --- |
 | `cover.stl` | its flat top | none: the walls, the bosses, the ribs and the screen's guide pins all grow straight up from the top. The top's edge is a 45° chamfer and the switch's rails end in a 45° slope, so nothing overhangs; the vent slots run at 45° too, and the USB openings' upper edges are short bridges. |
-| `base.stl` | its flat bottom | none |
+| `base_v2.stl` | its flat bottom | none |
 | `knob.stl` | its open bottom | none; the top of the nut recess is a short bridge |
 
-The STL files are already laid on these faces, and `enclosure.3mf` has all three parts laid out. Use 0.2 mm layers and at least 3 perimeters. The 2 mm walls of the cover then print solid.
+`base.stl` is the first version of the base: a flat plate inside the cover's rim, with a bay for the cell between two contact plates. It fits the same cover and screws but leaves 6 mm less height for the wiring. The rest of this section is about `base_v2.stl`.
+
+The STL files are already laid on these faces, and `enclosure.3mf` has the cover, `base_v2` and the knob. Use 0.2 mm layers and at least 3 perimeters. The 2 mm walls of the cover then print solid.
 
 ### Assembly
 
@@ -315,8 +327,8 @@ The STL files are already laid on these faces, and `enclosure.3mf` has all three
 3. Encoder: push it from inside through the hole in the top, its pin header towards the screen, and fix it with its washer and nut on the top. Press the knob onto the shaft: the nut hides in the recess under it. The hole is round, 6.0 mm, for a plain round shaft, and only the tight fit holds the knob. If it is too tight or too loose, change `SHAFT_FIT` in `params.py` and rebuild.
 4. Screen: from inside, put the OLED's 4 mounting holes onto the 4 guide pins round the window, glass first and the pin header towards the back wall: the glass drops into its recess behind the window. About 2 mm of each pin sticks out of the board: melt the tips flat with a soldering iron (or put a drop of glue on them) to hold the board. The picture is the right way up with the default `OLED_FLIP 0`.
 5. Switch: put it between the two rails at the right wall with the lever through the slot, and fix it with a drop of hot glue.
-6. Base: solder the wires to the contact plates' tabs and drop the plates into the slots of the end blocks, the flat `+` plate on the right, the spring `-` plate on the left, contacts facing in. Push the cell in against the spring and lay it into the saddles; two pads under the cover's top keep it from lifting once the case is closed. Lay the ESP32-C6-Zero on the plate on the left and the TP4056 on the right, over their vent slots, USB sockets towards the back wall. The plate has no seats for the boards: fix them, for example with double-sided tape, so that plugging in a cable does not push them back. Check that the sockets line up with the openings before you fix them.
-7. Close the case: drive the 4 screws from below through the base into the inserts, and stick the bumpers into the round recesses.
+6. Boards and cell: fix them in the cover, the boards for example with hot glue, the cell with double-sided foam tape (hot glue would heat it). The cell lies along the front under the two pads of the top. The ESP32-C6-Zero goes on the left and the TP4056 on the right, USB sockets towards the back wall. Check that the sockets line up with the openings before you fix them, and fix them firmly: plugging in a cable pushes them. The base has 6 mm of free height for the wires under the boards; nothing in it holds the modules.
+7. Close the case: put the base on the cover's rim. Its lip goes inside the rim and its 4 posts meet the bosses, so keep the wires away from them. Drive the 4 screws from below into the inserts (the heads sit about 5 mm deep, at the ends of the bores) and stick the bumpers into the round recesses. If the wiring needs more height, increase `BASE_DROP` in `params.py` and rebuild: only the base changes.
 
 ### Rebuilding the model
 

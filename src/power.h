@@ -6,6 +6,8 @@
 //                 the board anew (like switching it on), the one that woke it is not carried out.
 // While the board sleeps, the page and the API do not answer. The board does not sleep on USB from a computer
 // and while the TP4056 charges (BATT_CHRG_PIN), as with the empty-cell sleep (battery.h).
+// Both sleeps are interrupted every BATT_OVER_CHECK_MIN minutes to measure the cell: a cell is usually charged while
+// nobody uses the board, and an overcharged one (battery.h) must wake it to show the warning.
 #pragma once
 #include <Arduino.h>
 #include "config.h"
@@ -25,9 +27,11 @@ uint32_t powerIdleMs();    // how long the board has not been used (0 while it d
 enum PowerStep { POWER_STAY, POWER_LIGHT, POWER_DEEP };
 PowerStep powerDue();      // from loop(): is it time to sleep?
 
-// Light sleep until the encoder moves or the deep sleep time comes. Wi-Fi must be off before it.
-// true - woken by the encoder; false - time for deep sleep.
+// Light sleep until the encoder moves, the cell is overcharged or the deep sleep time comes. Wi-Fi must be off before
+// it. true - the board must wake up; false - time for deep sleep.
 bool powerLightSleep();
 // Deep sleep, does not return. turnWakes: a turn wakes the board too, not only a press.
-// checkMin > 0: the board also wakes by itself after this many minutes (the empty-cell check).
+// checkMin > 0: the board also wakes by itself after this many minutes to measure the cell.
 void powerDeepSleep(bool turnWakes, uint32_t checkMin);
+void powerIdleDeepSleep();   // deep sleep without use: a turn wakes the board, the cell is checked for an overcharge
+bool powerWokeToCheck();     // the board woke by itself from powerIdleDeepSleep() to check the cell
