@@ -19,7 +19,7 @@
 // Firmware version, shown on the page next to the title. Change it with every release
 // (or pass -DFW_VERSION=\"x.y.z\" in build_flags).
 #ifndef FW_VERSION
-#define FW_VERSION "1.9.1"
+#define FW_VERSION "1.10.0"
 #endif
 
 // The password for /api/*: set it in config.h or build_flags; empty - no password
@@ -248,7 +248,9 @@ int parseResult(const String &reply, String out[], int maxCount) {
 
 void handleRoot() {
   server.sendHeader("Cache-Control", "no-cache");
-  server.send(200, "text/html; charset=utf-8", INDEX_HTML);
+  // Right from flash: send() would copy the page to a String first, and a String holds no more than 65535 bytes -
+  // a larger page became an empty reply
+  server.send_P(200, "text/html; charset=utf-8", INDEX_HTML, sizeof(INDEX_HTML) - 1);
 }
 
 // ---------- Home-screen app (PWA) ----------
@@ -359,10 +361,22 @@ int sleepLeftS() {
   return left > 0 ? left : 0;
 }
 
+// The voltage of an overcharged cell in millivolts, 0 - it is not overcharged: the page shows a warning.
+// In /api/state too, also when the lamp does not answer: an open page always asks for it
+String battOverJson() {
+#if BATT_ENABLED
+  BatteryView bv;
+  batteryView(bv);
+  return ",\"batt_over\":" + String(bv.over ? bv.mv : 0);
+#else
+  return "";
+#endif
+}
+
 void handleState() {
   const char *err = refreshProps(server.hasArg("fresh"));
   if (err) {
-    server.send(200, "application/json", String("{\"ok\":false,\"error\":\"") + err + "\"}");
+    server.send(200, "application/json", String("{\"ok\":false,\"error\":\"") + err + "\"" + battOverJson() + "}");
     return;
   }
   const String *v = props;  // values the lamp did not return are empty strings
@@ -386,6 +400,7 @@ void handleState() {
   j += ",\"swing\":" + String(bgFlowSwing);
   j += ",\"main_saved\":" + String(mainSaved);
   j += ",\"sleep_left\":" + String(sleepLeftS());  // seconds until it turns off
+  j += battOverJson();
   j += "}";
   server.send(200, "application/json", j);
 }
@@ -472,6 +487,7 @@ void handleSystem() {
   } else {
     j += ",\"batt_mv\":null,\"batt_pct\":null,\"batt_chg\":null";  // no cell, or the switch is off
   }
+  j += battOverJson();
 #endif
   j += "}";
   server.send(200, "application/json", j);
@@ -1019,8 +1035,8 @@ void connectWifi() {
 
 // ---------- Sleep without use (power.h) ----------
 
-// Light sleep: the screen and Wi-Fi off until the encoder moves. Back with the same memory: the scenes, the effect
-// started from the board, the counters. If no one moves the encoder for DEEP_SLEEP_MIN, deep sleep follows.
+// Light sleep: the screen and Wi-Fi off until the encoder moves (or the cell is overcharged). Back with the same
+// memory: the scenes, the effect started from the board, the counters. If no one moves the encoder for DEEP_SLEEP_MIN, deep sleep follows.
 void sleepLight() {
   Serial.printf("no use for %u s: light sleep until the encoder moves\n", (unsigned)(powerIdleMs() / 1000));
   Serial.flush();
@@ -1040,7 +1056,7 @@ void sleepLight() {
   if (!powerLightSleep()) {  // nobody came: deep sleep
     Serial.printf("no use for %d min: deep sleep until the encoder moves\n", DEEP_SLEEP_MIN);
     Serial.flush();
-    powerDeepSleep(true, 0);
+    powerIdleDeepSleep();
   }
   panelWake();
   wifiAsleep = false;
@@ -1049,7 +1065,7 @@ void sleepLight() {
   WiFi.begin(WIFI_SSID, WIFI_PASS, known ? channel : 0, known ? bssid : nullptr);
   // If the router moved to another channel, loop() tries again in the usual way in 6 s
   lastWifiTry = millis() - 14000;
-  Serial.println("woken by the encoder, Wi-Fi is coming back");
+  Serial.printf("woken by %s, Wi-Fi is coming back\n", batteryOver() ? "an overcharged battery" : "the encoder");
 }
 
 void sleepDeep() {
@@ -1058,7 +1074,7 @@ void sleepDeep() {
   panelSleep();
   lampClose();
   leaveWifi();
-  powerDeepSleep(true, 0);
+  powerIdleDeepSleep();
 }
 
 // ---------- setup / loop ----------
@@ -1075,11 +1091,16 @@ void sleepForBattery() {
 }
 
 void setup() {
-  // First of all: a check wake-up from deep sleep with a cell that is still empty goes back to sleep at once,
-  // without Wi-Fi and the screen
+  // First of all: a check wake-up from deep sleep goes back to sleep at once, without Wi-Fi and the screen, if the
+  // cell is still empty (sleep of an empty cell) or is not overcharged (sleep without use)
   powerBegin();
   batteryBegin();
-  if (batteryWokeStillLow()) batterySleep();
+  if (powerWokeToCheck()) {
+    if (batteryEmpty()) batterySleep();
+    if (!batteryOver()) powerIdleDeepSleep();
+  } else if (batteryWokeStillLow()) {
+    batterySleep();
+  }
 
   Serial.begin(115200);
   // After a restart the board's USB port does not appear right away: wait for the monitor for up to 8 seconds
@@ -1163,7 +1184,8 @@ void loop() {
 #if BATT_ENABLED
     BatteryView bv;
     batteryView(bv);
-    if (bv.present) Serial.printf(", battery %.2f V %d%%%s", bv.mv / 1000.0f, bv.pct, bv.charging ? " charging" : "");
+    if (bv.present) Serial.printf(", battery %.2f V %d%%%s%s", bv.mv / 1000.0f, bv.pct, bv.charging ? " charging" : "",
+                                  bv.over ? " OVERCHARGED, unplug the charger" : "");
     else Serial.print(", no battery");
 #endif
     Serial.println();
