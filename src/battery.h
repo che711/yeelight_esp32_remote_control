@@ -2,6 +2,7 @@
 // The board measures the cell's voltage through a resistor divider on an ADC pin and turns it into a
 // charge level. If the TP4056's CHRG pin is wired to the board, it also shows that the cell is charging.
 // When the cell is empty the board goes to deep sleep, so it does not run the cell down to the protection's cut-off.
+// When the cell is overcharged (a faulty charger) the screen and the page warn; the board cannot stop the charging.
 // The wiring is in README.md, "Battery: 18650 and TP4056".
 #pragma once
 #include <Arduino.h>
@@ -27,19 +28,28 @@
 #define BATT_WAKE_MV 3600    // from deep sleep the board starts again only above this: the cell was charged
 #endif
 #ifndef BATT_CHECK_MIN
-#define BATT_CHECK_MIN 10    // in deep sleep the board wakes up this often for a moment to measure the cell
+#define BATT_CHECK_MIN 10    // asleep, the board wakes up this often for a moment to measure the cell
 #endif
+#ifndef BATT_OVER_MV
+#define BATT_OVER_MV 4250    // above this the cell is overcharged: a warning on the screen and the page; 0 - never
+#endif
+
+// The sleep without use (power.h) is interrupted this often to look for an overcharge, minutes; 0 - never
+const uint32_t BATT_OVER_CHECK_MIN = BATT_OVER_MV > 0 ? BATT_CHECK_MIN : 0;
 
 struct BatteryView {
   bool present;    // a cell is measured (the voltage is above 2.5 V; lower - no cell or the switch is off)
   int mv;          // the cell's voltage, millivolts
   int pct;         // charge level 0-100, from the voltage (approximate)
   bool charging;   // the TP4056 is charging the cell (only with BATT_CHRG_PIN)
+  bool over;       // overcharged: above BATT_OVER_MV, until it is 30 mV below it
 };
 
 void batteryBegin();               // from setup()
 void batteryLoop();                // from loop(): measures once a second
 void batteryView(BatteryView &b);  // the last measurement
+bool batteryOver();                // the cell is overcharged (as of the last measurement)
+bool batteryCheckOver();           // measures anew (after a sleep the kept voltage is old) and tells the same
 // Deep sleep:
 bool batteryWokeStillLow();        // a check wake-up from deep sleep and the cell is still not charged
 bool batteryEmpty();               // the cell is empty (and the board is not on USB from a computer): time to sleep

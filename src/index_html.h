@@ -179,6 +179,8 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
                 background:var(--field); color:var(--text); font:inherit; }
   #scene_save { padding:10px 16px; border:1px solid var(--line); border-radius:12px; background:var(--field);
                 color:var(--text); font:inherit; font-weight:600; cursor:pointer; }
+  #batt_over { --tone:#ff4d6d; border-color:#ff4d6d; background:rgba(255,77,109,.16); }
+  #batt_over p { margin:4px 0 0; font-size:14px; }
   #sec_token { --tone:#ff7a8a; }
   #sec_token p { margin:0 0 10px; font-size:14px; color:var(--dim); }
   #token_row { display:flex; gap:8px; }
@@ -194,6 +196,13 @@ const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
   <h1>Yeelight Screen Light Bar Pro (YLTD003) <span id="fw"></span></h1>
   <div id="strip"></div>
   <div id="status">reading the lamp state…</div>
+
+  <!-- Shown while the cell is overcharged (batt_over from the board) -->
+  <section class="card" id="batt_over" role="alert" hidden>
+    <b>Battery overcharged: <span id="batt_over_v"></span></b>
+    <p>Unplug the charger now, it charges above the safe voltage. Leave the board on: it draws the cell down, and
+      this message goes away. Do not use the charger again until it is checked or replaced.</p>
+  </section>
 
   <!-- Shown only when the board answers 401: API_TOKEN is set in the firmware -->
   <section class="card" id="sec_token" hidden>
@@ -900,6 +909,7 @@ function refresh(force, applyColor) {
   fetchJson('/api/state', 10000)
     .then(j => {
       setStatus(j.ok, j.error === 'refused' ? 'refused' : '');
+      showOver(j);
       if (!j.ok) return;
       if (!force && lastAction !== actionAtStart) return;  // the sliders were touched while the request ran: the reply is stale
       // A light that is on shows its real values; what was chosen on the sliders while it is off stays there
@@ -1105,6 +1115,13 @@ function wifiQuality(rssi) {
 
 let sysBusy = false;
 
+// The overcharge warning; a board that does not measure a battery sends no batt_over
+function showOver(j) {
+  if (j.batt_over === undefined) return;
+  $('batt_over').hidden = !j.batt_over;
+  $('batt_over_v').textContent = (j.batt_over / 1000).toFixed(2) + ' V';
+}
+
 // The firmware version is shown next to the title and in the System block
 function showVersion(j) {
   if (!j.version) return;
@@ -1123,6 +1140,7 @@ function loadSystem() {
   fetchJson('/api/system', 8000)
     .then(j => {
       showVersion(j);
+      showOver(j);
       $('sys_chip').textContent = j.chip + ', ' + j.cores + (j.cores === 1 ? ' core, ' : ' cores, ') + j.cpu_mhz + ' MHz';
       // Light sleep: the board was asleep part of this time (the counter is there from firmware 1.8.0)
       $('sys_uptime').textContent = fmtUptime(j.uptime) +
@@ -1148,7 +1166,8 @@ function loadSystem() {
         $('sys_batt').textContent = 'no cell, or the switch is off';
         setBar('sys_batt_bar', 0);
       } else if (j.batt_mv !== undefined) {
-        $('sys_batt').textContent = (j.batt_mv / 1000).toFixed(2) + ' V, ' + j.batt_pct + '%' + (j.batt_chg ? ', charging' : '');
+        $('sys_batt').textContent = (j.batt_mv / 1000).toFixed(2) + ' V, ' + j.batt_pct + '%' + (j.batt_chg ? ', charging' : '') +
+          (j.batt_over ? ', OVERCHARGED' : '');
         setBar('sys_batt_bar', j.batt_pct);
       }
       $('sys_wifi').textContent = j.ssid + ', ' + j.rssi + ' dBm (' + wifiQuality(j.rssi) + ')' +

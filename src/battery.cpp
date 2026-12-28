@@ -14,6 +14,7 @@ const uint32_t MEASURE_EVERY_MS = 1000;
 const int SAMPLES = 16;          // ADC readings averaged in one measurement
 const float SMOOTH = 0.2f;       // each measurement moves the kept voltage by this part: Wi-Fi bursts pull it down for a moment
 const int NO_CELL_MV = 2500;     // lower - no cell, or the switch is off (the divider pulls the pin to GND)
+const int OVER_BACK_MV = 30;     // the overcharge warning goes away this much below BATT_OVER_MV: no flicker at the edge
 const uint32_t EMPTY_HOLD_MS = 30000;  // the cell must stay below BATT_SLEEP_MV this long: not a short dip
 // After a reset the USB detector says "connected" until it sees no USB frames for a few ms, and a computer
 // needs a moment to find the board again after deep sleep. So a decision at start waits this long.
@@ -29,6 +30,7 @@ const int16_t CURVE[][2] = {
 
 float keptMv = 0;   // smoothed voltage; 0 - no cell at the last measurement
 bool charging = false;
+bool over = false;  // the cell is overcharged
 uint32_t lowSince = 0;  // when the cell went below BATT_SLEEP_MV; 0 - it is not
 bool emptyAtStart = false;  // the board started with an empty cell: it sleeps right from setup()
 
@@ -57,6 +59,7 @@ void measure() {
 #if BATT_CHRG_PIN >= 0
   charging = digitalRead(BATT_CHRG_PIN) == LOW;
 #endif
+  over = BATT_OVER_MV > 0 && keptMv > (over ? BATT_OVER_MV - OVER_BACK_MV : BATT_OVER_MV);
   bool low = BATT_SLEEP_MV > 0 && keptMv > 0 && keptMv < BATT_SLEEP_MV && !charging && !onUsb();
   if (!low) lowSince = 0;
   else if (!lowSince) lowSince = millis() | 1;
@@ -101,6 +104,14 @@ bool batteryEmpty() {
   return emptyAtStart || (lowSince && millis() - lowSince >= EMPTY_HOLD_MS);
 }
 
+bool batteryOver() { return over; }
+
+bool batteryCheckOver() {
+  keptMv = 0;  // no smoothing with the voltage from before the sleep
+  measure();
+  return over;
+}
+
 // Only the button wakes it, not a turn: a knob bumped in a bag would start the board on an empty cell again and again
 void batterySleep() { powerDeepSleep(false, BATT_CHECK_MIN); }
 
@@ -118,13 +129,16 @@ void batteryView(BatteryView &b) {
   b.mv = (int)(keptMv + 0.5f);
   b.pct = b.present ? levelOf(b.mv) : 0;
   b.charging = b.present && charging;
+  b.over = over;
 }
 
 #else
 
 void batteryBegin() {}
 void batteryLoop() {}
-void batteryView(BatteryView &b) { b = BatteryView{false, 0, 0, false}; }
+void batteryView(BatteryView &b) { b = BatteryView{false, 0, 0, false, false}; }
+bool batteryOver() { return false; }
+bool batteryCheckOver() { return false; }
 bool batteryWokeStillLow() { return false; }
 bool batteryEmpty() { return false; }
 void batterySleep() {}

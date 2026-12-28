@@ -294,6 +294,15 @@ void drawBattery(int leftFree) {
   if (tx >= leftFree + 3) oled.drawStr(tx, 10, t.c_str());
 }
 
+// The overcharge warning in the bottom row: dark letters on a filled bar, unlike a usual status
+void drawOver() {
+  oled.drawBox(0, 54, 128, 10);
+  oled.setDrawColor(0);
+  oled.setFont(u8g2_font_6x10_tr);
+  oled.drawStr(5, 62, "OVERCHARGED: unplug!");  // the charger
+  oled.setDrawColor(1);
+}
+
 void drawState() {
   LampView v;
   lampView(v);
@@ -339,6 +348,7 @@ void drawState() {
 
   String status;
   if (toastAt && millis() - toastAt < TOAST_MS) status = toastText;
+  else if (batteryOver()) { drawOver(); return; }
   else if (!wifi) status = wokeAt ? "waking up..." : "no Wi-Fi";
   else if (v.silent) status = "lamp: no reply";
   else if (!v.known) status = "lamp: waiting";
@@ -410,6 +420,7 @@ void panelBegin() {
   oled.setFont(u8g2_font_7x13B_tr);
   oled.drawStr(0, 24, "Connecting to");
   oled.drawStr(0, 40, WIFI_SSID);
+  if (batteryOver()) drawOver();  // the check during the sleep woke the board: say why before Wi-Fi connects
   oled.sendBuffer();
 }
 
@@ -445,6 +456,8 @@ void panelWake() {
 void panelLoop() {
   handleButton();
   handleKnob();
+  // Overcharged: the warning stays on the screen, and the board stays awake and draws the cell down
+  if (batteryOver()) noteInput();
   if (SCREEN_SLEEP_S && screenOn && knobLevel < 0 && millis() - inputAt > SCREEN_SLEEP_S * 1000UL) {
     screenOn = false;
     if (screenFound) oled.setPowerSave(1);
